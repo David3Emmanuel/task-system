@@ -10,9 +10,9 @@
  *
  * Pipeline (timeline):
  *  1. Collect + sort top-level events by date.
- *  2. Compute section membership: undated/completed roots by original position,
+ *  2. Compute section membership: undated/closed roots by original position,
  *     open dated roots by anchor date (start ?? due).
- *  3. Within each section, order: open-dated, then open-undated, then completed.
+ *  3. Within each section, order: open-dated, then open-undated, then closed.
  *  4. Recurse into children with the same ordering.
  *  5. Emit sections interleaved with events, then the archive.
  */
@@ -35,7 +35,7 @@ const SENTINEL = '￿'; // sorts after any real date
 
 /** Serialize a task node to its canonical line body (without indentation). */
 export function serializeLine(node: TaskNode): string {
-  const box = node.checked ? '[x]' : '[ ]';
+  const box = node.cancelled ? '[-]' : node.checked ? '[x]' : '[ ]';
   const parts: string[] = [`- ${box}`];
   if (node.isEvent) parts.push(EMOJI.event);
   if (node.text) parts.push(node.text);
@@ -80,7 +80,7 @@ function compareSiblings(a: TaskNode, b: TaskNode): number {
   if (ka === 'openUndated') {
     return cmpText(a.text, b.text) || cmpStr(serializeLine(a), serializeLine(b));
   }
-  // completed
+  // completed (done or cancelled)
   const ad = a.dates.done ?? SENTINEL;
   const bd = b.dates.done ?? SENTINEL;
   return cmpStr(ad, bd) || cmpText(a.text, b.text) || cmpStr(serializeLine(a), serializeLine(b));
@@ -214,8 +214,9 @@ function orderArchive(roots: TaskNode[]): TaskNode[] {
 }
 
 export function format(doc: TaskDocument): string {
-  // Completed tasks still in the timeline are canonicalized into the archive
-  // (with reversible parent/section bookkeeping), then placed as usual.
+  // Closed tasks (done or cancelled) still in the timeline are canonicalized
+  // into the archive (with reversible parent/section bookkeeping), then placed
+  // as usual.
   const d = archiveInTimeline(doc);
   const out: string[] = [];
 

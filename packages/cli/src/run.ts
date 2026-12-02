@@ -6,6 +6,7 @@
 import { parseArgs } from './args.js';
 import {
   cmdAdd,
+  cmdCancel,
   cmdComplete,
   cmdEvent,
   cmdFormat,
@@ -36,6 +37,7 @@ const FILE_COMMANDS = new Set([
   'add',
   'set',
   'complete',
+  'cancel',
   'unarchive',
   'rm',
   'event',
@@ -48,10 +50,11 @@ Commands:
   parse <file> [--json]                parse and re-emit (or dump the AST)
   validate <file> [--json]             report constraint issues (exit 1 on error)
   format <file> [--write|--check]      canonicalize (stdout, in place, or verify)
-  list <file> [--open|--done] [--json] list tasks
+  list <file> [--open|--done|--cancelled] [--json] list tasks
   add <file> "<text>" [--start D --due D --created D --parent TEXT|--parent-line N --event] [--json]
   set <file> (--line N|--id X|--match T) [--text T --start D --due D --created D] [--json]
   complete <file> (--line N|--id X|--match T) --done DATE [--seed N] [--json]
+  cancel <file> (--line N|--id X|--match T) [--seed N] [--json]
   unarchive <file> (--line N|--id X|--match T) [--json]
   rm <file> (--line N|--id X|--match T) [--recursive] [--json]
   event add <file> "<text>" --due DATE [--json]
@@ -129,6 +132,8 @@ function dispatch(
       return cmdSet(text, args);
     case 'complete':
       return cmdComplete(text, args);
+    case 'cancel':
+      return cmdCancel(text, args);
     case 'unarchive':
       return cmdUnarchive(text, args);
     case 'rm':

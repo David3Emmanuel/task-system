@@ -535,6 +535,11 @@ input[type='number'] {
   color: var(--text-muted);
   text-decoration: line-through;
 }
+.row.cancelled .text {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-style: dashed;
+}
 .row .text {
   flex: 1;
 }
@@ -577,6 +582,10 @@ input[type='number'] {
 }
 .chip.done {
   color: var(--chip-done);
+}
+.chip.cancelled {
+  color: var(--text-muted);
+  border-style: dashed;
 }
 .row.unknown {
   color: var(--text-muted);

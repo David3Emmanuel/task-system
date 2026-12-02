@@ -124,12 +124,34 @@ describe('undated parents split at events; dated parents never split', () => {
   });
 });
 
+describe('cancelled tasks', () => {
+  test('a cancelled timeline task auto-archives as [-]', () => {
+    const out = rt('- [-] Drop legacy importer 📅 2026-08-10\n- [ ] Keep this\n');
+    expect(out).toContain('## Archive');
+    expect(out).toContain('- [-] Drop legacy importer 📅 2026-08-10');
+    const timeline = out.slice(0, out.indexOf('## Archive'));
+    expect(timeline).toContain('Keep this');
+    expect(timeline).not.toContain('Drop legacy importer');
+  });
+
+  test('cancelled lines keep canonical field order', () => {
+    const out = rt('- [-] Drop [id:: abc] 📅 2026-08-10 🛫 2026-08-01\n');
+    expect(out).toContain('- [-] Drop 🛫 2026-08-01 📅 2026-08-10 [id:: abc]');
+  });
+
+  test('format is idempotent for cancelled tasks', () => {
+    const once = rt('- [-] Dropped\n');
+    expect(rt(once)).toBe(once);
+  });
+});
+
 describe('idempotence', () => {
   const samples = [
     '- [ ] A 📅 2026-08-10\n- [ ] B 🛫 2026-08-02\n',
     '# Title\n\n- [ ] 🏁 M1 📅 2026-08-10\n- [ ] After 🛫 2026-08-11 📅 2026-08-12\n',
     '- [ ] Parent\n  - [ ] Child 2\n  - [ ] Child 1\n',
     '---\ntags: [x]\n---\n# T\n\n- [ ] A\n\n## Archive\n\n- [x] Old ✅ 2026-07-01\n',
+    '- [-] Dropped 📅 2026-08-10\n- [ ] A\n',
   ];
   for (const [i, s] of samples.entries()) {
     test(`format is idempotent (sample ${i})`, () => {

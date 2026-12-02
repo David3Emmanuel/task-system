@@ -16,9 +16,10 @@ can all read and write the same source of truth without fighting over it.
   - [ ] Outline                          <- nested subtask
 - [x] Write spec 📅 2026-03-06 ✅ 2026-03-05
 
-## Archive                               <- completed tasks live here
+## Archive                               <- closed tasks live here
 
 - [x] Set up repo ✅ 2026-03-01
+- [-] Drop legacy importer                <- cancelled tasks are closed too
 ```
 
 ## Features
@@ -31,11 +32,14 @@ can all read and write the same source of truth without fighting over it.
   without errors; unrecognized lines are preserved position-stable.
 - **Structured model** — frontmatter, title, a nested timeline, and an archive,
   with four date fields (`🛫` start, `📅` due, `✅` done, `➕` created).
-- **Exact archive round-trip** — `complete` / `unarchive` are inverse
+- **Exact archive round-trip** — `complete` / `cancel` / `unarchive` are inverse
   operations that restore a task to its original parent. `format`
-  auto-archives any completed task still in the timeline (with reversible
-  bookkeeping), so a checked task you never explicitly archived lands in the
+  auto-archives any closed task still in the timeline (with reversible
+  bookkeeping), so a closed task you never explicitly archived lands in the
   Archive canonically.
+- **Cancelled tasks** — `- [-]` is a third, closed checkbox state. It archives
+  like a done task (`cancel` / `unarchive`), keeps its own marker, and carries
+  no completion date.
 - **Recurring tasks** — a `🔁 every week` style rule (no wall-clock); completing
   one archives the finished occurrence and rolls the task forward to its next
   date (daily/weekly/monthly/yearly and `N` days/weeks/months/years).
@@ -106,10 +110,11 @@ tsk <command> [file] [options]
   parse <file> [--json]                parse and re-emit (or dump the AST)
   validate <file> [--json]             report constraint issues (exit 1 on error)
   format <file> [--write|--check]      canonicalize (stdout, in place, or verify)
-  list <file> [--open|--done] [--json] list tasks
+  list <file> [--open|--done|--cancelled] [--json] list tasks
   add <file> "<text>" [--start D --due D --created D --parent TEXT|--parent-line N --event] [--json]
   set <file> (--line N|--id X|--match T) [--text T --start D --due D --created D] [--json]
   complete <file> (--line N|--id X|--match T) --done DATE [--seed N] [--json]
+  cancel <file> (--line N|--id X|--match T) [--seed N] [--json]
   unarchive <file> (--line N|--id X|--match T) [--json]
   rm <file> (--line N|--id X|--match T) [--recursive] [--json]
   event add <file> "<text>" --due DATE [--json]
@@ -138,6 +143,12 @@ tsk validate tasks.md
 # mark done -> moves the task into the Archive section
 tsk complete tasks.md --match "write spec" --done 2026-03-05
 
+# cancel -> archives it as [-], with no completion date
+tsk cancel tasks.md --match "write spec"
+
+# reopen either a done or a cancelled task
+tsk unarchive tasks.md --match "write spec"
+
 # normalize ordering in place
 tsk format tasks.md --write
 ```
@@ -147,7 +158,9 @@ Details:
 - **Locators** — `--line N` (1-based, as `list` prints), `--id X`, or
   `--match TEXT` (case-insensitive substring). `--line` / `--id` take precedence.
 - **Dates** — ISO `YYYY-MM-DD`. `complete` requires an explicit `--done DATE`;
-  the tool never guesses "today".
+  the tool never guesses "today". `cancel` takes no date.
+- **Cancelled** — `list --done` includes cancelled tasks (both are closed);
+  `list --cancelled` narrows to cancelled only, and `list --open` excludes both.
 - **Mutating commands write back atomically** and print the new canonical text.
   Add `--json` for a `{ text, issues }` envelope.
 - **Exit codes** — `0` success, `1` validation/soft failure, `2` usage error.
@@ -205,7 +218,9 @@ ids, and the CLI end-to-end.
 
 A document has four regions: optional `---` frontmatter, an optional `# ` title,
 a nested **timeline** (tasks and `🏁` events), and an optional trailing
-`## Archive`. Four date fields are recognized in emoji or `[field:: DATE]` form.
+`## Archive`. Checkbox states are `[ ]` open, `[x]` done, and `[-]` cancelled;
+done and cancelled are closed and live in the archive. Four date fields are
+recognized in emoji or `[field:: DATE]` form.
 Events partition the timeline; each task is clamped toward the partition its own
 dates allow (so it only moves when its position breaks its dates). Undated tasks
 ride with the dated task above them, and a fully undated parent splits only when

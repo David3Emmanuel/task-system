@@ -28,9 +28,10 @@ tags: [work]
   - [ ] Draft
   - [ ] Review
 
-## Archive              <- 4. archive (optional trailing H2 + completed tasks)
+## Archive              <- 4. archive (optional trailing H2 + closed tasks)
 
 - [x] Set up repo ✅ 2026-03-01
+- [-] Dropped idea
 ```
 
 | Region | Heading | Contents |
@@ -38,7 +39,7 @@ tags: [work]
 | 1. Frontmatter | `---` fences | Raw YAML, preserved verbatim and unmodeled. |
 | 2. Title | `# ` H1 | Optional single line; anything after it is the timeline. |
 | 3. Timeline | — | Nested list of tasks and events. No headers here. |
-| 4. Archive | `## Archive` | Completed tasks, moved here by the `complete` operation. |
+| 4. Archive | `## Archive` | Closed tasks (done and cancelled), moved here by `complete` / `cancel`. |
 
 The archive header is the exact string `## Archive` and must be the last region.
 
@@ -51,10 +52,14 @@ A task is a checkbox bullet:
 ```
 - [ ] Read the docs 📅 2026-03-05
 - [x] Shipped ✅ 2026-03-01
+- [-] Dropped idea
 ```
 
 - Bullet markers `-`, `*`, `+` are all accepted; the formatter emits `-`.
-- The checkbox is `[ ]` (open) or `[x]` / `[X]` (done).
+- The checkbox is `[ ]` (open), `[x]` / `[X]` (done), or `[-]` (cancelled).
+  Done and cancelled are both **closed**; cancelled is a distinct state that
+  keeps its own marker and carries no completion date. Closed tasks are
+  archived by `format` (see §4).
 - After the checkbox, the remainder is split into:
   - an optional **event marker** `🏁`,
   - recognized **date fields** (emoji and ASCII forms),
@@ -98,6 +103,8 @@ Accepted forms (after `🔁`, case-insensitive): `daily` / `every day` /
 `every <n> days`, `weekly` / `every week` / `biweekly` / `every <n> weeks`,
 `monthly` / `every month` / `every <n> months`, `yearly` / `every year` /
 `every <n> years`. Removing the `🔁` makes it a normal one-off task again.
+Completing a recurring task rolls it forward; **cancelling** one archives it
+without creating a next occurrence.
 
 ### Events (milestones)
 
@@ -177,24 +184,28 @@ through formatting untouched. This guarantees round-tripping hand-edited files.
 - **No wall-clock**: output is a pure function of the AST; a `✅ done` date is
   never invented.
 - **Prop-stable**: the formatter never invents or strips `[id::]`, `[parent::]` —
-  *except* when it canonicalizes a completed task into the archive (below), where
+  *except* when it canonicalizes a closed task into the archive (below), where
   it adds the minimal reversible bookkeeping that `complete` uses. Otherwise props
   are untouched.
 
 ### Auto-archiving
 
-A completed task (`[x]` with a `✅` date) that was never explicitly archived is
-moved into the archive by `format` (this is the canonical state). It uses the
+A closed task (done `[x]` or cancelled `[-]`) that was never explicitly archived
+is moved into the archive by `format` (this is the canonical state). It uses the
 same `[parent::]` bookkeeping as `complete`, so `unarchive` still restores it
-under its parent. A checked task's subtree travels with it (including completed
-events). `format` never adds a `✅` date, so a checked task without one is
+under its parent. A closed task's subtree travels with it (including closed
+events). `format` never adds a `✅` date, so a done task without one is
 archived as-is.
 
 A serialized line uses this order:
 
 ```
 - [x] Text 🛫 start 📅 due ✅ done ➕ created [id:: x] [parent:: y]
+- [-] Text 🛫 start 📅 due ➕ created [id:: x] [parent:: y]
 ```
+
+`cancel` clears any `✅` date and stamps no date of its own, so a cancelled line
+normally has no `✅` field.
 
 ---
 
@@ -225,10 +236,10 @@ Nesting:
   dates (`📅 E−1` before the boundary, `🛫 E+1` after it — never an inverted pair).
 - Unknown (prose) lines stay position-stable.
 
-`complete` / `unarchive` restore a nested task under its parent via `[parent::]`.
-Top-level position is not stored, so an undated root unarchives to the end of the
-timeline. (The old `[section::]` hint is no longer written; any that remain are
-preserved but ignored.)
+`complete` / `cancel` / `unarchive` restore a nested task under its parent via
+`[parent::]`. Top-level position is not stored, so an undated root unarchives to
+the end of the timeline. (The old `[section::]` hint is no longer written; any
+that remain are preserved but ignored.)
 
 ---
 
@@ -246,8 +257,8 @@ preserved but ignored.)
 | `START_AFTER_DUE` | error | A task starts after its due date. |
 | `UNSUPPORTED_LINE` | warning | A line wasn't recognized as a task and was left as written. |
 | `CHILD_OUTSIDE_PARENT` | warning | A subtask's dates fall outside the range set by its parent's dates. |
-| `DONE_NO_DATE` | info | A checked-off task has no `✅` completion date. |
-| `COMPLETED_IN_TIMELINE` | info | A checked-off task is still in the main list. |
+| `DONE_NO_DATE` | info | A done task (`[x]`) has no `✅` completion date. Cancelled tasks are exempt. |
+| `COMPLETED_IN_TIMELINE` | info | A closed task (done or cancelled) is still in the main list. |
 
 `hasBlockingErrors(issues)` reports whether any error-level issue exists.
 
@@ -272,10 +283,11 @@ tsk <command> [file] [options]
   parse <file> [--json]                parse and re-emit (or dump the AST)
   validate <file> [--json]             report constraint issues (exit 1 on error)
   format <file> [--write|--check]      canonicalize (stdout, in place, or verify)
-  list <file> [--open|--done] [--json] list tasks
+  list <file> [--open|--done|--cancelled] [--json] list tasks
   add <file> "<text>" [--start D --due D --created D --parent TEXT|--parent-line N --event] [--json]
   set <file> (--line N|--id X|--match T) [--text T --start D --due D --created D] [--json]
   complete <file> (--line N|--id X|--match T) --done DATE [--seed N] [--json]
+  cancel <file> (--line N|--id X|--match T) [--seed N] [--json]
   unarchive <file> (--line N|--id X|--match T) [--json]
   rm <file> (--line N|--id X|--match T) [--recursive] [--json]
   event add <file> "<text>" --due DATE [--json]
@@ -283,4 +295,6 @@ tsk <command> [file] [options]
   serve <file> [--port N]              serve the web app backed by <file> (Ctrl+C to stop)
 ```
 
-Dates are ISO `YYYY-MM-DD`. `--line` is 1-based as shown by `list`.
+Dates are ISO `YYYY-MM-DD`. `--line` is 1-based as shown by `list`. `--done`
+selects every closed task (done and cancelled); `--cancelled` narrows to
+cancelled only.

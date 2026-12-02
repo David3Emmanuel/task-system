@@ -64,6 +64,12 @@ describe('task field constraints', () => {
     const issues = validate(parse('- [x] Done but not archived ✅ 2026-08-01\n'));
     expect(codes(issues)).toContain('COMPLETED_IN_TIMELINE');
   });
+
+  test('a cancelled task has no DONE_NO_DATE issue', () => {
+    const issues = validate(parse('- [-] Dropped\n'));
+    expect(codes(issues)).toContain('COMPLETED_IN_TIMELINE');
+    expect(codes(issues)).not.toContain('DONE_NO_DATE');
+  });
 });
 
 describe('parent/child agreement', () => {

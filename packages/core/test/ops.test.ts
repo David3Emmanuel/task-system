@@ -6,6 +6,7 @@ import {
   set,
   rm,
   complete,
+  cancel,
   unarchive,
   addEvent,
   removeEvent,
@@ -140,6 +141,69 @@ describe('unarchive inverts complete', () => {
   });
 });
 
+describe('cancel moves tasks to the archive as [-]', () => {
+  test('a top-level task is archived as cancelled without a done date', () => {
+    const doc = parse('- [ ] Drop legacy importer 📅 2026-08-10\n');
+    const out = cancel(doc, { match: 'Drop' }, { rng: rng() });
+    expect(out.timeline.length).toBe(0);
+    expect(out.archive?.length).toBe(1);
+    expect(out.archive?.[0]?.checked).toBe(true);
+    expect(out.archive?.[0]?.cancelled).toBe(true);
+    expect(out.archive?.[0]?.dates.done).toBeUndefined();
+    expect(format(out)).toContain('- [-] Drop legacy importer 📅 2026-08-10');
+  });
+
+  test('cancelling a recurring task does not roll it forward', () => {
+    const doc = parse('- [ ] Standup 🔁 daily 📅 2026-08-10\n');
+    const out = cancel(doc, { match: 'Standup' }, { rng: rng() });
+    expect(out.timeline.length).toBe(0);
+    expect(out.archive?.length).toBe(1);
+    expect(format(out)).toContain('- [-] Standup 🔁 daily 📅 2026-08-10');
+  });
+
+  test('a nested cancellation records the parent id and unarchive re-nests it', () => {
+    const doc = parse('- [ ] Parent\n  - [ ] Child 📅 2026-08-10\n');
+    const cancelled = cancel(doc, { match: 'Child' }, { rng: rng() });
+    const parent = cancelled.timeline[0] as TaskNode;
+    expect(parent.props.id).toBeTruthy();
+    expect(cancelled.archive?.[0]?.props.parent).toBe(parent.props.id);
+
+    const back = unarchive(cancelled, { match: 'Child' });
+    const restoredParent = back.timeline[0] as TaskNode;
+    expect(restoredParent.children[0]?.text).toBe('Child');
+    expect(restoredParent.children[0]?.checked).toBe(false);
+    expect(restoredParent.children[0]?.cancelled).toBe(false);
+    expect(format(back)).toContain('  - [ ] Child 📅 2026-08-10');
+  });
+
+  test('the whole subtree travels with a cancelled parent', () => {
+    const doc = parse('- [ ] Parent\n  - [ ] Child\n');
+    const out = cancel(doc, { match: 'Parent' }, { rng: rng() });
+    expect(out.timeline.length).toBe(0);
+    expect(out.archive?.[0]?.children[0]?.text).toBe('Child');
+  });
+
+  test('cancelling a checked task clears its done date', () => {
+    const doc = parse('- [x] Already done ✅ 2026-08-01\n');
+    const out = cancel(doc, { match: 'Already done' }, { rng: rng() });
+    expect(out.archive?.[0]?.cancelled).toBe(true);
+    expect(out.archive?.[0]?.dates.done).toBeUndefined();
+  });
+
+  test('completing a cancelled task makes it done', () => {
+    const doc = parse('- [-] Dropped\n');
+    const out = complete(doc, { match: 'Dropped' }, { done: '2026-08-09', rng: rng() });
+    expect(out.archive?.[0]?.cancelled).toBe(false);
+    expect(out.archive?.[0]?.dates.done).toBe('2026-08-09');
+    expect(format(out)).toContain('- [x] Dropped ✅ 2026-08-09');
+  });
+
+  test('cancel refuses an unknown task', () => {
+    const doc = parse('- [ ] A\n');
+    expect(() => cancel(doc, { match: 'ghost' })).toThrow(OpError);
+  });
+});
+
 describe('events', () => {
   test('addEvent adds a top-level milestone', () => {
     const doc = parse('- [ ] A\n');
@@ -165,6 +229,13 @@ describe('archiveInTimeline (format auto-archive)', () => {
     const out = archiveInTimeline(doc);
     expect(out.timeline.some((n) => n.kind === 'task' && n.text === 'Done')).toBe(false);
     expect(out.archive?.[0]?.text).toBe('Done');
+  });
+
+  test('moves a hand-authored cancelled task to the archive', () => {
+    const doc = parse('- [-] Dropped\n- [ ] Open\n');
+    const out = archiveInTimeline(doc);
+    expect(out.timeline.some((n) => n.kind === 'task' && n.text === 'Dropped')).toBe(false);
+    expect(out.archive?.[0]?.cancelled).toBe(true);
   });
 
   test('does not invent a done date when the checked task has none', () => {

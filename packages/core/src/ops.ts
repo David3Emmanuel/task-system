@@ -216,7 +216,7 @@ export function rm(
 }
 
 /* -------------------------------------------------------------------------- */
-/* complete / unarchive                                                        */
+/* complete / cancel / unarchive                                               */
 /* -------------------------------------------------------------------------- */
 
 export interface CompleteOptions {
@@ -257,8 +257,9 @@ export function complete(doc: TaskDocument, loc: Locator, opts: CompleteOptions)
     found.siblings.splice(found.index, 1);
   }
 
-  // Mark the root done.
+  // Mark the root done. A previously cancelled task becomes a plain done task.
   node.checked = true;
+  node.cancelled = false;
   node.dates.done = opts.done;
 
   // Record a re-nesting link so `unarchive` can restore it under its parent.
@@ -284,11 +285,56 @@ function makeRecurringNext(node: TaskNode, rule: Recurrence): TaskNode {
   });
 }
 
+/* -------------------------------------------------------------------------- */
+/* cancel                                                                      */
+/* -------------------------------------------------------------------------- */
+
+export interface CancelOptions {
+  /** Injectable RNG for deterministic id minting. */
+  rng?: Rng;
+}
+
 /**
- * Unarchive a task: invert `complete`. Clears `[x]`/`✅` and moves the subtree
- * back to the timeline, restoring its parent via `[parent::]`. Unarchiving a
- * task whose ancestor is still archived is an error — unarchive the ancestor
- * first.
+ * Cancel a task: mark it `[-]` and move its subtree to the archive.
+ *
+ * Cancellation is a closed state like completion, but it is not completion:
+ * no `✅` date is stamped (and an existing one is cleared). A recurring task is
+ * archived as cancelled without rolling a new occurrence forward. The same
+ * `[parent::]` bookkeeping as `complete` lets `unarchive` restore it.
+ */
+export function cancel(doc: TaskDocument, loc: Locator, opts: CancelOptions = {}): TaskDocument {
+  const next = cloneDoc(doc);
+  const rng = opts.rng ?? seededRng(1);
+  const taken = takenIds(next);
+
+  const found = locate(next.timeline, loc, 'timeline');
+  if (!found) throw new OpError('NOT_FOUND', 'Task not found in the timeline.');
+
+  const node = found.node;
+
+  // Cancel does not roll a recurring task forward: cancellation ends the series.
+  found.siblings.splice(found.index, 1);
+
+  node.checked = true;
+  node.cancelled = true;
+  delete node.dates.done;
+
+  // Record a re-nesting link so `unarchive` can restore it under its parent.
+  if (found.parent) {
+    const parentId = ensureId(found.parent, taken, rng);
+    node.props.parent = parentId;
+  }
+
+  if (next.archive === null) next.archive = [];
+  next.archive.push(node);
+  return next;
+}
+
+/**
+ * Unarchive a task: invert `complete` (or `cancel`). Clears `[x]`/`[-]` and
+ * `✅` and moves the subtree back to the timeline, restoring its parent via
+ * `[parent::]`. Unarchiving a task whose ancestor is still archived is an
+ * error — unarchive the ancestor first.
  */
 export function unarchive(doc: TaskDocument, loc: Locator): TaskDocument {
   const next = cloneDoc(doc);
@@ -307,8 +353,9 @@ export function unarchive(doc: TaskDocument, loc: Locator): TaskDocument {
   found.siblings.splice(found.index, 1);
   if (next.archive.length === 0) next.archive = null;
 
-  // Undo done state.
+  // Undo the closed state.
   node.checked = false;
+  node.cancelled = false;
   delete node.dates.done;
 
   const parentId = node.props.parent;
@@ -336,22 +383,23 @@ export function unarchive(doc: TaskDocument, loc: Locator): TaskDocument {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Move every completed (checked) task still in the timeline to the archive.
+ * Move every closed (done or cancelled) task still in the timeline to the
+ * archive.
  *
- * This is what `format` runs first so a checked task that was never explicitly
+ * This is what `format` runs first so a closed task that was never explicitly
  * archived is canonicalized into the archive. It uses the same `[parent::]`
  * bookkeeping as `complete` so `unarchive` still restores it, and it never
  * invents a `✅ done` date (no wall-clock).
  *
- * A checked task's whole subtree travels with it (nested tasks are not split).
- * Completed events are auto-archived too.
+ * A closed task's whole subtree travels with it (nested tasks are not split).
+ * Closed events are auto-archived too.
  */
 export function archiveInTimeline(doc: TaskDocument): TaskDocument {
   const next = cloneDoc(doc);
   if (next.timeline.length === 0) return next;
 
-  // Collect checked tasks and events before mutating. We do not recurse into a
-  // checked node — its subtree travels with it. Events can be completed too.
+  // Collect closed tasks and events before mutating. We do not recurse into a
+  // closed node — its subtree travels with it. Events can be closed too.
   const checked: { node: TaskNode; parent: TaskNode | null }[] = [];
   const walk = (roots: TimelineNode[], parent: TaskNode | null): void => {
     for (const n of roots) {

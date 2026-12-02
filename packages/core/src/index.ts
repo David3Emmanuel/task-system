@@ -12,12 +12,13 @@ export {
   set,
   rm,
   complete,
+  cancel,
   unarchive,
   addEvent,
   removeEvent,
   archiveInTimeline,
   OpError,
 } from './ops.js';
-export type { Locator, AddOptions, SetOptions, CompleteOptions } from './ops.js';
+export type { Locator, AddOptions, SetOptions, CompleteOptions, CancelOptions } from './ops.js';
 
 export const VERSION = '0.1.0';

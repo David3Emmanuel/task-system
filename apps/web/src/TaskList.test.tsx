@@ -11,6 +11,7 @@ function renderList(src: string, overrides: Partial<TaskCallbacks> = {}): TaskCa
   const doc = parse(src);
   const callbacks: TaskCallbacks = {
     onToggle: vi.fn(),
+    onCancel: vi.fn(),
     onDelete: vi.fn(),
     onEdit: vi.fn(),
     onAddChild: vi.fn(),
@@ -29,6 +30,19 @@ describe('task rows', () => {
   test('an archived row offers reopen instead of complete', () => {
     renderList('# T\n\n## Archive\n\n- [x] Old ✅ 2026-01-01\n');
     expect(screen.getByRole('checkbox', { name: 'Old — reopen' })).toBeInTheDocument();
+  });
+
+  test('a cancelled row is visibly cancelled and still reopenable', () => {
+    renderList('# T\n\n## Archive\n\n- [-] Abandoned\n');
+    expect(screen.getByRole('checkbox', { name: 'Abandoned — reopen' })).toBeInTheDocument();
+    expect(screen.getByText('Cancelled')).toBeInTheDocument();
+    expect(screen.getByText('Abandoned').closest('.row')).toHaveClass('cancelled');
+  });
+
+  test('an open task offers a cancel action', () => {
+    const callbacks = renderList('- [ ] Buy milk\n');
+    fireEvent.click(screen.getByLabelText('Cancel task'));
+    expect(callbacks.onCancel).toHaveBeenCalledTimes(1);
   });
 });
 

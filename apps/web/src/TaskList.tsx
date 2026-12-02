@@ -3,6 +3,7 @@ import { EMOJI, type TaskNode, type TimelineNode } from '@task-system/core';
 
 export interface TaskCallbacks {
   onToggle: (node: TaskNode, region: 'timeline' | 'archive') => void;
+  onCancel: (node: TaskNode) => void;
   onDelete: (node: TaskNode) => void;
   onEdit: (
     node: TaskNode,
@@ -122,7 +123,7 @@ function TaskRow({
     }
   }, [node.text, node.dates.start, node.dates.due, editing]);
 
-  const done = node.dates.done;
+  const done = node.cancelled ? undefined : node.dates.done;
 
   const saveEdit = () => {
     callbacks.onEdit(node, {
@@ -189,7 +190,11 @@ function TaskRow({
 
   return (
     <>
-      <div className={`row ${node.isEvent ? 'event' : ''} ${done ? 'done' : ''}`}>
+      <div
+        className={`row ${node.isEvent ? 'event' : ''} ${done ? 'done' : ''} ${
+          node.cancelled ? 'cancelled' : ''
+        }`}
+      >
         <input
           type="checkbox"
           checked={node.checked}
@@ -203,8 +208,19 @@ function TaskRow({
         {node.dates.start && <Chip emoji={EMOJI.start} value={node.dates.start} kind="start" />}
         {node.dates.due && <Chip emoji={EMOJI.due} value={node.dates.due} kind="due" />}
         {done && <Chip emoji={EMOJI.done} value={done} kind="done" />}
+        {node.cancelled && <span className="chip cancelled">Cancelled</span>}
         <span className="spacer" />
         <div className="row-actions">
+          {region === 'timeline' && !node.checked && !node.isEvent && (
+            <button
+              className="ghost"
+              title="Cancel task"
+              aria-label="Cancel task"
+              onClick={() => callbacks.onCancel(node)}
+            >
+              −
+            </button>
+          )}
           {canHaveChildren && (
             <button
               className="ghost"

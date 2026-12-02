@@ -7,6 +7,7 @@ import {
   addEvent,
   rm,
   complete,
+  cancel,
   unarchive,
   set,
   emptyDocument,
@@ -83,6 +84,7 @@ const SAMPLE = `# Launch plan
 ## Archive
 
 - [x] Set up repo ✅ 2026-03-01
+- [-] Drop legacy importer
 `;
 
 function loadInitial(): string {
@@ -196,6 +198,9 @@ export function App() {
       } else {
         act((d) => unarchive(d, locatorFor(node)), 'Task reopened');
       }
+    },
+    onCancel(node) {
+      act((d) => cancel(d, locatorFor(node), { rng: seededRng(1) }), 'Task cancelled');
     },
     onDelete(node) {
       act((d) => rm(d, locatorFor(node), { recursive: true }), 'Task deleted');

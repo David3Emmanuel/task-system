@@ -48,6 +48,16 @@ describe('file mode', () => {
     expect(await screen.findByText('Buy milk')).toBeInTheDocument();
   });
 
+  test('cancel archives the task as cancelled', async () => {
+    mockFile(DOC);
+    render(<App />);
+    await screen.findByText(/Tasks\.md/);
+
+    fireEvent.click(screen.getByLabelText('Cancel task'));
+    expect(await screen.findByText('Task cancelled')).toBeInTheDocument();
+    expect(screen.getByText('Cancelled')).toBeInTheDocument();
+  });
+
   test('reports the save state after an edit', async () => {
     mockFile(DOC);
     render(<App />);

@@ -49,8 +49,16 @@ export interface TaskNode {
   kind: 'task';
   /** True when the line carries 🏁. Events are always depth 0 with one date (due). */
   isEvent: boolean;
-  /** Checkbox state. Events are conventionally open. */
+  /**
+   * Closed state: true for a done (`[x]`) or cancelled (`[-]`) task. Events are
+   * conventionally open. Kept as the single "is closed" test for archiving.
+   */
   checked: boolean;
+  /**
+   * True for a cancelled task (`[-]`). Always implies `checked`; cancelled tasks
+   * are archived like done tasks but keep their own marker.
+   */
+  cancelled: boolean;
   /** Display text with all recognized fields and props removed. */
   text: string;
   dates: TaskDates;
@@ -120,6 +128,7 @@ export function makeTask(text: string, init: Partial<TaskNode> = {}): TaskNode {
     kind: 'task',
     isEvent: false,
     checked: false,
+    cancelled: false,
     text,
     dates: {},
     props: {},

@@ -16,6 +16,7 @@ import {
   set,
   rm,
   complete,
+  cancel,
   unarchive,
   addEvent,
   removeEvent,
@@ -127,11 +128,24 @@ export function cmdList(text: string, args: ParsedArgs): CommandResult {
   const json = optFlag(args, 'json');
   const wantOpen = optFlag(args, 'open');
   const wantDone = optFlag(args, 'done');
+  const wantCancelled = optFlag(args, 'cancelled');
 
-  const rows: { line?: number; checked: boolean; event: boolean; text: string }[] = [];
+  const rows: {
+    line?: number;
+    checked: boolean;
+    cancelled: boolean;
+    event: boolean;
+    text: string;
+  }[] = [];
   const collect = (nodes: TaskNode[]) => {
     for (const n of nodes) {
-      rows.push({ line: n.sourceLine, checked: n.checked, event: n.isEvent, text: n.text });
+      rows.push({
+        line: n.sourceLine,
+        checked: n.checked,
+        cancelled: n.cancelled,
+        event: n.isEvent,
+        text: n.text,
+      });
     }
   };
   collect([...walkAll(doc.timeline)]);
@@ -140,12 +154,13 @@ export function cmdList(text: string, args: ParsedArgs): CommandResult {
   let filtered = rows;
   if (wantOpen) filtered = filtered.filter((r) => !r.checked);
   if (wantDone) filtered = filtered.filter((r) => r.checked);
+  if (wantCancelled) filtered = filtered.filter((r) => r.cancelled);
 
   if (json) return ok(JSON.stringify(filtered, null, 2));
   if (filtered.length === 0) return ok('(no tasks)');
   const body = filtered
     .map((r) => {
-      const box = r.checked ? '[x]' : '[ ]';
+      const box = r.cancelled ? '[-]' : r.checked ? '[x]' : '[ ]';
       const marker = r.event ? '🏁 ' : '';
       const at = r.line !== undefined ? `${r.line + 1}\t` : '\t';
       return `${at}${box} ${marker}${r.text}`;
@@ -212,6 +227,14 @@ export function cmdComplete(text: string, args: ParsedArgs): CommandResult {
   if (!done) return fail('complete: --done DATE is required (no wall-clock in the CLI core).');
   const seed = Number(optString(args, 'seed') ?? '1');
   const doc = complete(parse(text), loc, { done, rng: seededRng(seed) });
+  return opResult(doc, optFlag(args, 'json'));
+}
+
+export function cmdCancel(text: string, args: ParsedArgs): CommandResult {
+  const loc = locatorFrom(args);
+  if (!loc) return fail('cancel: a --line, --id, or --match locator is required.');
+  const seed = Number(optString(args, 'seed') ?? '1');
+  const doc = cancel(parse(text), loc, { rng: seededRng(seed) });
   return opResult(doc, optFlag(args, 'json'));
 }
 

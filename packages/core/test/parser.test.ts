@@ -69,6 +69,27 @@ describe('fields', () => {
   });
 });
 
+describe('checkbox states', () => {
+  test('parses [-] as a cancelled, closed task', () => {
+    const t = root(parse('- [-] Dropped 📅 2026-08-10\n'));
+    expect(t.cancelled).toBe(true);
+    expect(t.checked).toBe(true);
+    expect(t.text).toBe('Dropped');
+    expect(t.dates.due).toBe('2026-08-10');
+  });
+
+  test('a done task is checked but not cancelled', () => {
+    const t = root(parse('- [x] Shipped ✅ 2026-08-09\n'));
+    expect(t.checked).toBe(true);
+    expect(t.cancelled).toBe(false);
+  });
+
+  test('a cancelled line is a task, not an unknown line', () => {
+    const doc = parse('- [-] Dropped\n');
+    expect(doc.timeline[0]?.kind).toBe('task');
+  });
+});
+
 describe('props', () => {
   test('parses id, parent, section', () => {
     const t = root(parse('- [ ] A [id:: abc123] [parent:: def456] [section:: start]\n'));

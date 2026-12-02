@@ -5,7 +5,7 @@
  * Severities:
  *  - error: violates a hard invariant.
  *  - warning: preserved but suspicious (orphan comment, unsupported line).
- *  - info: allowed but noteworthy (a completed task still in the timeline).
+ *  - info: allowed but noteworthy (a closed task still in the timeline).
  */
 
 import type { TaskDocument, TaskNode } from './model.js';
@@ -64,7 +64,7 @@ export function validate(doc: TaskDocument): Issue[] {
         line: task.sourceLine,
       });
     }
-    if (task.checked && !task.dates.done) {
+    if (task.checked && !task.cancelled && !task.dates.done) {
       issues.push({
         code: 'DONE_NO_DATE',
         severity: 'info',
@@ -76,7 +76,7 @@ export function validate(doc: TaskDocument): Issue[] {
       issues.push({
         code: 'COMPLETED_IN_TIMELINE',
         severity: 'info',
-        message: `"${task.text}" is checked off but still in the main list. Run \`complete\` to move it to the archive.`,
+        message: `"${task.text}" is closed but still in the main list. Run \`format\` to move it to the archive.`,
         line: task.sourceLine,
       });
     }

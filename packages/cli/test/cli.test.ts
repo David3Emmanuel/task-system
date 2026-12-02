@@ -71,6 +71,26 @@ describe('read commands', () => {
     expect(rows.every((x: { checked: boolean }) => !x.checked)).toBe(true);
   });
 
+  test('list distinguishes done and cancelled tasks', () => {
+    io.files.set(
+      FILE,
+      '# T\n\n- [ ] Open\n\n## Archive\n\n- [x] Done ✅ 2026-08-01\n- [-] Dropped\n',
+    );
+
+    const all = run(['list', FILE], io);
+    expect(all.stdout).toContain('[-] Dropped');
+
+    const cancelled = JSON.parse(run(['list', FILE, '--cancelled', '--json'], io).stdout);
+    expect(cancelled).toHaveLength(1);
+    expect(cancelled[0]).toMatchObject({ text: 'Dropped', checked: true, cancelled: true });
+
+    const done = JSON.parse(run(['list', FILE, '--done', '--json'], io).stdout);
+    expect(done.map((r: { text: string }) => r.text)).toEqual(['Done', 'Dropped']);
+
+    const open = JSON.parse(run(['list', FILE, '--open', '--json'], io).stdout);
+    expect(open.map((r: { text: string }) => r.text)).toEqual(['Open']);
+  });
+
   test('--line uses the 1-based number that list prints', () => {
     // `list` prints Alpha at line 3 (1-based: title=1, blank=2, Alpha=3).
     const listed = run(['list', FILE, '--json'], io);
@@ -111,6 +131,28 @@ describe('mutating commands persist canonical text', () => {
   test('set clears a date with an empty value', () => {
     run(['set', FILE, '--match', 'Alpha', '--due', ''], io);
     expect(io.files.get(FILE)).toContain('- [ ] Alpha\n');
+  });
+
+  test('cancel requires a locator and moves the task to the archive as [-]', () => {
+    const missing = run(['cancel', FILE], io);
+    expect(missing.code).toBe(2);
+    expect(io.files.get(FILE)).not.toContain('[-]');
+
+    const r = run(['cancel', FILE, '--match', 'Alpha'], io);
+    expect(r.code).toBe(0);
+    const out = io.files.get(FILE)!;
+    expect(out).toContain('## Archive');
+    expect(out).toContain('- [-] Alpha 📅 2026-08-10');
+    expect(out).not.toContain('✅');
+  });
+
+  test('cancel then unarchive restores an open task', () => {
+    const r = run(['cancel', FILE, '--match', 'Beta'], io);
+    expect(r.code).toBe(0);
+    const back = run(['unarchive', FILE, '--match', 'Beta'], io);
+    expect(back.code).toBe(0);
+    expect(io.files.get(FILE)).toContain('- [ ] Beta');
+    expect(io.files.get(FILE)).not.toContain('[-] Beta');
   });
 
   test('complete requires --done and moves the task to the archive', () => {

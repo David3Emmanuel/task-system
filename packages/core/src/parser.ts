@@ -20,6 +20,10 @@
  * a node attaches to the nearest strictly-shallower open task. The formatter
  * renormalizes indentation to 2 spaces per level.
  *
+ * Checkbox states: `[ ]` open, `[x]`/`[X]` done, `[-]` cancelled. Done and
+ * cancelled are both closed; `checked` means closed and `cancelled` marks the
+ * cancelled subset.
+ *
  * Comments: a contiguous run of `%% … %%` lines (no blank line between them and
  * the task) binds to the task immediately below. An orphan comment run is kept
  * as unknown lines.
@@ -28,7 +32,7 @@
 import type { TaskDocument, TaskNode, TimelineNode, UnknownNode } from './model.js';
 import { ARCHIVE_HEADER, EMOJI } from './model.js';
 
-const TASK_PREFIX = /^[\t ]*[-*+]\s+\[([ xX])\]\s?/;
+const TASK_PREFIX = /^[\t ]*[-*+]\s+\[([ xX-])\]\s?/;
 const INDENT_RE = /^[\t ]*/;
 const DATE_RE = /\d{4}-\d{2}-\d{2}/;
 
@@ -182,6 +186,7 @@ export function parse(text: string): TaskDocument {
     }
 
     const checked = m[1] !== ' ';
+    const cancelled = m[1] === '-';
     const indent = indentWidth(line);
     let content = line.slice(m[0].length);
 
@@ -198,6 +203,7 @@ export function parse(text: string): TaskDocument {
       kind: 'task',
       isEvent,
       checked,
+      cancelled,
       text: collapse(rest),
       dates,
       props,
