@@ -114,6 +114,22 @@ function ensureId(node: TaskNode, taken: Set<string>, rng: Rng): string {
   return node.props.id;
 }
 
+/**
+ * Move an already-detached node into the archive, recording `[parent::]` so
+ * `unarchive` can restore it under its parent.
+ */
+function archiveNode(
+  doc: TaskDocument,
+  node: TaskNode,
+  parent: TaskNode | null,
+  taken: Set<string>,
+  rng: Rng,
+): void {
+  if (parent) node.props.parent = ensureId(parent, taken, rng);
+  if (doc.archive === null) doc.archive = [];
+  doc.archive.push(node);
+}
+
 /* -------------------------------------------------------------------------- */
 /* add                                                                         */
 /* -------------------------------------------------------------------------- */
@@ -237,7 +253,19 @@ export interface CompleteOptions {
  *   `[section:: <marker>]` capturing which section it occupied, so unarchive
  *   restores it to the same position.
  */
-export function complete(doc: TaskDocument, loc: Locator, opts: CompleteOptions): TaskDocument {
+type CloseKind = 'complete' | 'cancel';
+
+/**
+ * Shared body of `complete` and `cancel`: detach the located subtree, apply the
+ * state change, and archive it. Completion stamps `✅ done` and rolls a recurring
+ * task forward; cancellation clears any `✅` and ends the series.
+ */
+function closeTask(
+  doc: TaskDocument,
+  loc: Locator,
+  kind: CloseKind,
+  opts: { done?: IsoDate; rng?: Rng } = {},
+): TaskDocument {
   const next = cloneDoc(doc);
   const rng = opts.rng ?? seededRng(1);
   const taken = takenIds(next);
@@ -246,31 +274,30 @@ export function complete(doc: TaskDocument, loc: Locator, opts: CompleteOptions)
   if (!found) throw new OpError('NOT_FOUND', 'Task not found in the timeline.');
 
   const node = found.node;
+  if (kind === 'complete') {
+    // A recurring task rolls forward: archive this occurrence and insert the
+    // next open one where this one was in the timeline.
+    const rule = parseRecurrence(node.text);
+    if (rule) found.siblings.splice(found.index, 1, makeRecurringNext(node, rule));
+    else found.siblings.splice(found.index, 1);
 
-  // A recurring task rolls forward: archive this completed occurrence and
-  // insert the next open occurrence where this one was in the timeline.
-  const rule = parseRecurrence(node.text);
-  if (rule) {
-    found.siblings.splice(found.index, 1, makeRecurringNext(node, rule));
+    node.checked = true;
+    node.cancelled = false;
+    node.dates.done = opts.done!;
   } else {
-    // Splice the subtree out of the timeline.
+    // Cancel does not roll a recurring task forward: cancellation ends the series.
     found.siblings.splice(found.index, 1);
+    node.checked = true;
+    node.cancelled = true;
+    delete node.dates.done;
   }
 
-  // Mark the root done. A previously cancelled task becomes a plain done task.
-  node.checked = true;
-  node.cancelled = false;
-  node.dates.done = opts.done;
-
-  // Record a re-nesting link so `unarchive` can restore it under its parent.
-  if (found.parent) {
-    const parentId = ensureId(found.parent, taken, rng);
-    node.props.parent = parentId;
-  }
-
-  if (next.archive === null) next.archive = [];
-  next.archive.push(node);
+  archiveNode(next, node, found.parent, taken, rng);
   return next;
+}
+
+export function complete(doc: TaskDocument, loc: Locator, opts: CompleteOptions): TaskDocument {
+  return closeTask(doc, loc, 'complete', { done: opts.done, rng: opts.rng });
 }
 
 /** Build the next open occurrence of a recurring task (dates advanced by the rule). */
@@ -303,31 +330,7 @@ export interface CancelOptions {
  * `[parent::]` bookkeeping as `complete` lets `unarchive` restore it.
  */
 export function cancel(doc: TaskDocument, loc: Locator, opts: CancelOptions = {}): TaskDocument {
-  const next = cloneDoc(doc);
-  const rng = opts.rng ?? seededRng(1);
-  const taken = takenIds(next);
-
-  const found = locate(next.timeline, loc, 'timeline');
-  if (!found) throw new OpError('NOT_FOUND', 'Task not found in the timeline.');
-
-  const node = found.node;
-
-  // Cancel does not roll a recurring task forward: cancellation ends the series.
-  found.siblings.splice(found.index, 1);
-
-  node.checked = true;
-  node.cancelled = true;
-  delete node.dates.done;
-
-  // Record a re-nesting link so `unarchive` can restore it under its parent.
-  if (found.parent) {
-    const parentId = ensureId(found.parent, taken, rng);
-    node.props.parent = parentId;
-  }
-
-  if (next.archive === null) next.archive = [];
-  next.archive.push(node);
-  return next;
+  return closeTask(doc, loc, 'cancel', { rng: opts.rng });
 }
 
 /**
@@ -418,11 +421,7 @@ export function archiveInTimeline(doc: TaskDocument): TaskDocument {
   const taken = takenIds(next);
   for (const { node, parent } of checked) {
     removeNode(next.timeline, node);
-    if (parent) {
-      const pid = ensureId(parent, taken, rng);
-      node.props.parent = pid;
-    }
-    (next.archive ??= []).push(node);
+    archiveNode(next, node, parent, taken, rng);
   }
   return next;
 }

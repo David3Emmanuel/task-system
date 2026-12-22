@@ -18,7 +18,7 @@
  *
  * Nesting: leading whitespace (tab = 2 columns) determines depth via a stack;
  * a node attaches to the nearest strictly-shallower open task. The formatter
- * renormalizes indentation to 2 spaces per level.
+ * renormalizes indentation to one tab per level.
  *
  * Checkbox states: `[ ]` open, `[x]`/`[X]` done, `[-]` cancelled. Done and
  * cancelled are both closed; `checked` means closed and `cancelled` marks the

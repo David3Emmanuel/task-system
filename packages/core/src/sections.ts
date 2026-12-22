@@ -18,7 +18,7 @@
  * anchor and flagged by the validator.
  */
 
-import type { TaskNode, TimelineNode } from './model.js';
+import type { TaskDates, TaskNode, TimelineNode } from './model.js';
 
 export interface Sectioning {
   /** Top-level events, in the order they will be emitted (sorted by date). */
@@ -123,6 +123,11 @@ export function hasOwnDates(node: TaskNode): boolean {
   return node.dates.start !== undefined || node.dates.due !== undefined;
 }
 
+/** Sort key for a task's anchor date (`start ?? due`), empty when undated. */
+export function anchorKey(node: TaskNode): string {
+  return anchorDate(node) ?? '';
+}
+
 /** Number of events strictly before `date`. */
 function eventsBeforeDate(date: string, eventDates: string[]): number {
   let count = 0;
@@ -144,9 +149,10 @@ export function clampPartition(
   task: TaskNode,
   eventDates: string[],
   n: number,
+  dates: TaskDates = task.dates,
 ): number {
-  const lower = task.dates.start ? sectionIndexByDate(task.dates.start, eventDates) : 0;
-  const upper = task.dates.due ? eventsBeforeDate(task.dates.due, eventDates) : n;
+  const lower = dates.start ? sectionIndexByDate(dates.start, eventDates) : 0;
+  const upper = dates.due ? eventsBeforeDate(dates.due, eventDates) : n;
   const lo = Math.min(lower, upper);
   const hi = Math.max(lower, upper);
   return Math.min(Math.max(current, lo), hi);
@@ -163,11 +169,19 @@ export interface PartitionAssignment {
  * Assign every task to a partition. Shared by the formatter (placement) and the
  * validator (parent/child agreement), so the two can never disagree.
  */
-export function assignPartitions(roots: TimelineNode[]): PartitionAssignment {
+export function assignPartitions(
+  roots: TimelineNode[],
+  datesOf: (node: TaskNode) => TaskDates = (node) => node.dates,
+): PartitionAssignment {
   const events = collectEvents(roots);
   const eventDates = events.map((e) => e.dates.due ?? '');
   const n = eventDates.length;
   const part = new Map<TaskNode, number>();
+
+  function hasDates(node: TaskNode): boolean {
+    const d = datesOf(node);
+    return d.start !== undefined || d.due !== undefined;
+  }
 
   function force(node: TaskNode, p: number): void {
     part.set(node, p);
@@ -177,23 +191,23 @@ export function assignPartitions(roots: TimelineNode[]): PartitionAssignment {
   function assignUndated(node: TaskNode, p: number): number {
     part.set(node, p);
     let anchor = p;
-    for (const child of sortWithAttached(node.children, hasOwnDates, anchorKeyOf)) {
-      anchor = hasOwnDates(child) ? assign(child, p) : assignUndated(child, anchor);
+    for (const child of sortWithAttached(node.children, hasOwnDates, anchorKey)) {
+      anchor = hasDates(child) ? assign(child, p) : assignUndated(child, anchor);
     }
     return p;
   }
 
   function assign(node: TaskNode, current: number): number {
-    if (hasOwnDates(node)) {
-      const p = clampPartition(current, node, eventDates, n);
+    if (hasDates(node)) {
+      const p = clampPartition(current, node, eventDates, n, datesOf(node));
       part.set(node, p);
       for (const child of node.children) force(child, p);
       return p;
     }
     let anchor = current;
     const childParts: number[] = [];
-    for (const child of sortWithAttached(node.children, hasOwnDates, anchorKeyOf)) {
-      if (hasOwnDates(child)) {
+    for (const child of sortWithAttached(node.children, hasOwnDates, anchorKey)) {
+      if (hasDates(child)) {
         anchor = assign(child, current);
         childParts.push(anchor);
       } else {
@@ -215,8 +229,4 @@ export function assignPartitions(roots: TimelineNode[]): PartitionAssignment {
   }
 
   return { events, eventDates, part };
-}
-
-function anchorKeyOf(node: TaskNode): string {
-  return anchorDate(node) ?? '';
 }

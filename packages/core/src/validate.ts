@@ -5,11 +5,13 @@
  * Severities:
  *  - error: violates a hard invariant.
  *  - warning: preserved but suspicious (orphan comment, unsupported line).
- *  - info: allowed but noteworthy (a closed task still in the timeline).
+ *  - info: allowed but noteworthy (a closed task still in the timeline, or a
+ *    parent date its open subtasks imply).
  */
 
 import type { TaskDocument, TaskNode } from './model.js';
 import { assignPartitions, clampPartition, hasOwnDates } from './sections.js';
+import { suggestParentDates } from './infer.js';
 
 export type Severity = 'error' | 'warning' | 'info';
 
@@ -50,6 +52,18 @@ export function validate(doc: TaskDocument): Issue[] {
     }
     if (node.isEvent) continue;
     checkTask(node, null);
+  }
+
+  for (const suggestion of suggestParentDates(doc)) {
+    const missing = suggestion.field;
+    const present = missing === 'due' ? 'start' : 'due';
+    const verb = missing === 'due' ? 'end' : 'begin';
+    issues.push({
+      code: 'PARENT_DATE_HINT',
+      severity: 'info',
+      message: `"${suggestion.text}" has a ${present} but no ${missing}; its dated subtasks ${verb} ${suggestion.value}.`,
+      line: suggestion.line,
+    });
   }
 
   return issues;

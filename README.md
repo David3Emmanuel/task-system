@@ -13,7 +13,7 @@ can all read and write the same source of truth without fighting over it.
 - [ ] 🏁 Kickoff 📅 2026-03-02          <- event / milestone
 - [ ] Research 🛫 2026-03-03 📅 2026-03-07
 - [ ] Draft proposal
-  - [ ] Outline                          <- nested subtask
+	- [ ] Outline                          <- nested subtask
 - [x] Write spec 📅 2026-03-06 ✅ 2026-03-05
 
 ## Archive                               <- closed tasks live here
@@ -40,6 +40,11 @@ can all read and write the same source of truth without fighting over it.
 - **Cancelled tasks** — `- [-]` is a third, closed checkbox state. It archives
   like a done task (`cancel` / `unarchive`), keeps its own marker, and carries
   no completion date.
+- **Parent date hints** — when a parent has only a start or only a due,
+  `validate` reports the date its open subtasks imply; `validate --hints` narrows
+  to those, and `format --order` previews the canonical file placed by them
+  (`--write --order` persists that preview).
+  Neither mode writes dates or the file, and `format` never adds them implicitly.
 - **Recurring tasks** — a `🔁 every week` style rule (no wall-clock); completing
   one archives the finished occurrence and rolls the task forward to its next
   date (daily/weekly/monthly/yearly and `N` days/weeks/months/years).
@@ -96,7 +101,7 @@ install:
 
 ```bash
 npm run cli -- list tasks.md
-npm run cli -- complete tasks.md --match "write spec" --done 2026-03-05
+npm run cli -- close tasks.md "write spec" --done 2026-03-05
 ```
 
 ---
@@ -107,20 +112,20 @@ npm run cli -- complete tasks.md --match "write spec" --done 2026-03-05
 tsk <command> [file] [options]
 
   init                                 print an empty canonical document
-  parse <file> [--json]                parse and re-emit (or dump the AST)
-  validate <file> [--json]             report constraint issues (exit 1 on error)
-  format <file> [--write|--check]      canonicalize (stdout, in place, or verify)
-  list <file> [--open|--done|--cancelled] [--json] list tasks
-  add <file> "<text>" [--start D --due D --created D --parent TEXT|--parent-line N --event] [--json]
-  set <file> (--line N|--id X|--match T) [--text T --start D --due D --created D] [--json]
-  complete <file> (--line N|--id X|--match T) --done DATE [--seed N] [--json]
-  cancel <file> (--line N|--id X|--match T) [--seed N] [--json]
-  unarchive <file> (--line N|--id X|--match T) [--json]
-  rm <file> (--line N|--id X|--match T) [--recursive] [--json]
-  event add <file> "<text>" --due DATE [--json]
-  event rm <file> (--line N|--id X|--match T) [--json]
+  format <file> [--write [--order]|--check|--ast|--order] [--json]
+                                       canonicalize, verify, dump the AST, or
+                                       place by inferred dates (--write persists)
+  validate <file> [--hints] [--json]   report constraint issues (exit 1 on error)
+  list <file> [--status open|done|cancelled] [--json] list tasks
+  add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
+  set <file> LOC [--text T --start D --due D --created D] [--json]
+  close <file> LOC (--done D | --cancel) [--seed N] [--json]
+  reopen <file> LOC [--json]           move an archived task back to the timeline
+  rm <file> LOC [--recursive] [--json] remove a task (or an event)
   serve <file> [--port N]              serve the web app backed by <file> (Ctrl+C to stop)
 ```
+
+`LOC` is `@N` (1-based line, as `list` prints), `#id`, or case-insensitive text.
 
 Quick tour:
 
@@ -130,24 +135,33 @@ tsk init > tasks.md
 
 # add a task and a milestone
 tsk add tasks.md "Write spec" --due 2026-03-06
-tsk event add tasks.md "Kickoff" --due 2026-03-02
+tsk add tasks.md "Kickoff" --due 2026-03-02 --event
 
 # nest a subtask under a parent (by text or by 1-based line)
 tsk add tasks.md "Get course reps contact" --parent "Emperoid needs course forms"
-tsk add tasks.md "Draft email" --parent-line 3
+tsk add tasks.md "Draft email" --parent @3
 
 # see what the tool reads back
 tsk list tasks.md
 tsk validate tasks.md
 
+# review missing parent dates
+tsk validate tasks.md --hints
+
+# preview the canonical file placed by inferred dates, without writing
+tsk format tasks.md --order
+
+# same placement, written to disk (dates are still not added)
+tsk format tasks.md --write --order
+
 # mark done -> moves the task into the Archive section
-tsk complete tasks.md --match "write spec" --done 2026-03-05
+tsk close tasks.md "write spec" --done 2026-03-05
 
 # cancel -> archives it as [-], with no completion date
-tsk cancel tasks.md --match "write spec"
+tsk close tasks.md "write spec" --cancel
 
 # reopen either a done or a cancelled task
-tsk unarchive tasks.md --match "write spec"
+tsk reopen tasks.md "write spec"
 
 # normalize ordering in place
 tsk format tasks.md --write
@@ -155,15 +169,20 @@ tsk format tasks.md --write
 
 Details:
 
-- **Locators** — `--line N` (1-based, as `list` prints), `--id X`, or
-  `--match TEXT` (case-insensitive substring). `--line` / `--id` take precedence.
-- **Dates** — ISO `YYYY-MM-DD`. `complete` requires an explicit `--done DATE`;
-  the tool never guesses "today". `cancel` takes no date.
-- **Cancelled** — `list --done` includes cancelled tasks (both are closed);
-  `list --cancelled` narrows to cancelled only, and `list --open` excludes both.
+- **Locators** — one positional `LOC`: `@N` (1-based, as `list` prints), `#id`,
+  or text (case-insensitive substring). A leading `@` or `#` is reserved.
+- **Dates** — ISO `YYYY-MM-DD`. `close --done` requires an explicit date; the tool
+  never guesses "today". `close --cancel` takes no date.
+- **Closed** — `list --status done` includes cancelled tasks (both are closed);
+  `--status cancelled` narrows to cancelled only, and `--status open` excludes both.
+- **Parent dates** — `validate --hints` is read-only: it suggests a missing
+  start/due from open subtasks. `format --order` uses those dates only to choose
+  event sections and prints a canonical preview; add `--write` to persist that
+  preview. Plain `format` never adds them and never moves a task because of them.
 - **Mutating commands write back atomically** and print the new canonical text.
   Add `--json` for a `{ text, issues }` envelope.
 - **Exit codes** — `0` success, `1` validation/soft failure, `2` usage error.
+  `validate --hints` still exits 1 when the document has a blocking error.
 
 ---
 
@@ -220,7 +239,8 @@ A document has four regions: optional `---` frontmatter, an optional `# ` title,
 a nested **timeline** (tasks and `🏁` events), and an optional trailing
 `## Archive`. Checkbox states are `[ ]` open, `[x]` done, and `[-]` cancelled;
 done and cancelled are closed and live in the archive. Four date fields are
-recognized in emoji or `[field:: DATE]` form.
+recognized in emoji or `[field:: DATE]` form. Canonical nesting is one tab per
+level; space-indented input is accepted and converted.
 Events partition the timeline; each task is clamped toward the partition its own
 dates allow (so it only moves when its position breaks its dates). Undated tasks
 ride with the dated task above them, and a fully undated parent splits only when

@@ -106,6 +106,39 @@ describe('parent/child agreement', () => {
   });
 });
 
+describe('parent date hints', () => {
+  test('PARENT_DATE_HINT is an info carrying the parent line and date', () => {
+    const src = ['- [ ] Parent 🛫 2026-11-30', '\t- [ ] Child 📅 2026-12-07'].join('\n');
+    const issues = validate(parse(src));
+    const hint = issues.find((i) => i.code === 'PARENT_DATE_HINT');
+    expect(hint).toMatchObject({ severity: 'info', line: 0 });
+    expect(hint?.message).toContain('has a start but no due');
+    expect(hint?.message).toContain('end 2026-12-07');
+    expect(hasBlockingErrors(issues)).toBe(false);
+  });
+
+  test('a due-only parent gets the mirror hint', () => {
+    const src = ['- [ ] Parent 📅 2026-12-31', '\t- [ ] Child 🛫 2026-12-04'].join('\n');
+    const hint = validate(parse(src)).find((i) => i.code === 'PARENT_DATE_HINT');
+    expect(hint?.message).toContain('has a due but no start');
+    expect(hint?.message).toContain('begin 2026-12-04');
+  });
+
+  test('no hint when the parent has both dates, no dates, or no dated subtasks', () => {
+    const both = '- [ ] Parent 🛫 2026-11-30 📅 2026-12-31\n\t- [ ] Child 📅 2026-12-07';
+    const none = '- [ ] Parent\n\t- [ ] Child 📅 2026-12-07';
+    const undatedChild = '- [ ] Parent 🛫 2026-11-30\n\t- [ ] Child';
+    for (const src of [both, none, undatedChild]) {
+      expect(validate(parse(src)).some((i) => i.code === 'PARENT_DATE_HINT')).toBe(false);
+    }
+  });
+
+  test('no hint when the implied date would invert the parent dates', () => {
+    const src = ['- [ ] Parent 🛫 2026-12-10', '\t- [ ] Child 📅 2026-12-05'].join('\n');
+    expect(validate(parse(src)).some((i) => i.code === 'PARENT_DATE_HINT')).toBe(false);
+  });
+});
+
 describe('issue metadata', () => {
   test('issues carry a 0-based source line', () => {
     const issues = validate(parse('Some prose\n- [ ] A\n'));

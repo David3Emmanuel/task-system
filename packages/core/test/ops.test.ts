@@ -173,7 +173,7 @@ describe('cancel moves tasks to the archive as [-]', () => {
     expect(restoredParent.children[0]?.text).toBe('Child');
     expect(restoredParent.children[0]?.checked).toBe(false);
     expect(restoredParent.children[0]?.cancelled).toBe(false);
-    expect(format(back)).toContain('  - [ ] Child 📅 2026-08-10');
+    expect(format(back)).toContain('\t- [ ] Child 📅 2026-08-10');
   });
 
   test('the whole subtree travels with a cancelled parent', () => {

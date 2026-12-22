@@ -76,8 +76,8 @@ const SAMPLE = `# Launch plan
 - [ ] Finalize scope 📅 2026-03-06
 - [ ] Research competitors 🛫 2026-03-03 📅 2026-03-07
 - [ ] Draft proposal
-  - [ ] Outline
-  - [ ] Budget estimate 📅 2026-03-10
+\t- [ ] Outline
+\t- [ ] Budget estimate 📅 2026-03-10
 - [ ] 🏁 Review 📅 2026-03-14
 - [ ] Ship v1 📅 2026-03-20
 

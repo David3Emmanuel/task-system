@@ -25,8 +25,8 @@ tags: [work]
 
 - [ ] 🏁 Kickoff 📅 2026-03-02   <- 3. timeline (nested tasks + events)
 - [ ] Write spec 📅 2026-03-06
-  - [ ] Draft
-  - [ ] Review
+	- [ ] Draft
+	- [ ] Review
 
 ## Archive              <- 4. archive (optional trailing H2 + closed tasks)
 
@@ -143,13 +143,13 @@ Example:
 
 Leading whitespace (a tab counts as 2 columns) sets depth via a stack; a node
 attaches to the nearest strictly-shallower open task. The formatter renormalizes
-indentation to **2 spaces per level**.
+indentation to **one tab per level**; space-indented input is converted.
 
 ```
 - [ ] Parent
-  - [ ] Child 1
-  - [ ] Child 2
-    - [ ] Grandchild
+	- [ ] Child 1
+	- [ ] Child 2
+		- [ ] Grandchild
 ```
 
 ### Comments
@@ -259,6 +259,33 @@ that remain are preserved but ignored.)
 | `CHILD_OUTSIDE_PARENT` | warning | A subtask's dates fall outside the range set by its parent's dates. |
 | `DONE_NO_DATE` | info | A done task (`[x]`) has no `✅` completion date. Cancelled tasks are exempt. |
 | `COMPLETED_IN_TIMELINE` | info | A closed task (done or cancelled) is still in the main list. |
+| `PARENT_DATE_HINT` | info | A parent has one date and its open subtasks imply the other. |
+
+### Parent date hints
+
+A parent with exactly one of `🛫 start` / `📅 due` often has the missing side
+implied by its open subtasks:
+
+- start-only → suggested `📅 due` is the latest descendant date
+  (`due ?? start`);
+- due-only → suggested `🛫 start` is the earliest descendant date
+  (`start ?? due`).
+
+Only open descendants in the timeline contribute; closed subtrees are ignored
+because `format` archives them. If the implied date would fall before the
+parent's start (or after its due), no hint is emitted. A parent with both dates,
+no dates, or no dated open subtasks gets no hint.
+
+The hint is **information only**: `format` never adds the date and placement is
+unchanged. `tsk validate --hints` reports only these suggestions.
+
+`tsk format --order` is a read-only preview of the canonical file with tasks
+placed using the inferred dates. Inferred dates are used **only** to choose
+event sections; sibling ordering and serialization still use the dates actually
+written, so the preview is a fixed point of `format`. `tsk format --write
+--order` persists that preview: because inference only narrows a task's legal
+range, the written file is canonical and `--check` accepts it. Neither mode
+adds a date.
 
 `hasBlockingErrors(issues)` reports whether any error-level issue exists.
 
@@ -279,22 +306,22 @@ The `@task-system/cli` package exposes the `tsk` binary over this format:
 ```
 tsk <command> [file] [options]
 
-  init                                 print an empty canonical document
-  parse <file> [--json]                parse and re-emit (or dump the AST)
-  validate <file> [--json]             report constraint issues (exit 1 on error)
-  format <file> [--write|--check]      canonicalize (stdout, in place, or verify)
-  list <file> [--open|--done|--cancelled] [--json] list tasks
-  add <file> "<text>" [--start D --due D --created D --parent TEXT|--parent-line N --event] [--json]
-  set <file> (--line N|--id X|--match T) [--text T --start D --due D --created D] [--json]
-  complete <file> (--line N|--id X|--match T) --done DATE [--seed N] [--json]
-  cancel <file> (--line N|--id X|--match T) [--seed N] [--json]
-  unarchive <file> (--line N|--id X|--match T) [--json]
-  rm <file> (--line N|--id X|--match T) [--recursive] [--json]
-  event add <file> "<text>" --due DATE [--json]
-  event rm <file> (--line N|--id X|--match T) [--json]
-  serve <file> [--port N]              serve the web app backed by <file> (Ctrl+C to stop)
+  init                                   print an empty canonical document
+  format <file> [--write [--order]|--check|--ast|--order] [--json]
+                                         canonicalize, verify, dump the AST, or
+                                         place by inferred dates (--write persists)
+  validate <file> [--hints] [--json]     report constraint issues (exit 1 on error)
+  list <file> [--status open|done|cancelled] [--json] list tasks
+  add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
+  set <file> LOC [--text T --start D --due D --created D] [--json]
+  close <file> LOC (--done D | --cancel) [--seed N] [--json]
+  reopen <file> LOC [--json]             move an archived task back to the timeline
+  rm <file> LOC [--recursive] [--json]   remove a task (or an event)
+  serve <file> [--port N]                serve the web app backed by <file>
 ```
 
-Dates are ISO `YYYY-MM-DD`. `--line` is 1-based as shown by `list`. `--done`
-selects every closed task (done and cancelled); `--cancelled` narrows to
-cancelled only.
+Dates are ISO `YYYY-MM-DD`. `LOC` is `@N` (1-based, as `list` prints), `#id`,
+or case-insensitive text. `--status done` selects every closed task (done and
+cancelled); `--status cancelled` narrows to cancelled only. `validate --hints`
+and `format --order` are read-only; their JSON uses 0-based `line` values like
+the other JSON commands.

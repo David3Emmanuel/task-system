@@ -9,9 +9,9 @@ describe('canonical field order and spacing', () => {
     expect(out).toBe('- [ ] Ship 🛫 2026-08-01 📅 2026-08-10 ➕ 2026-07-01 [id:: abc]\n');
   });
 
-  test('normalizes indentation to two spaces', () => {
-    const out = rt('- [ ] Parent\n\t- [ ] Child\n');
-    expect(out).toBe('- [ ] Parent\n  - [ ] Child\n');
+  test('normalizes indentation to one tab per level', () => {
+    const out = rt('- [ ] Parent\n  - [ ] Child\n');
+    expect(out).toBe('- [ ] Parent\n\t- [ ] Child\n');
   });
 });
 
@@ -98,12 +98,12 @@ describe('undated parents split at events; dated parents never split', () => {
     expect(rt(src)).toBe(
       [
         '- [ ] P (part 1) 📅 2026-02-28',
-        '  - [ ] A 📅 2026-02-01',
+        '\t- [ ] A 📅 2026-02-01',
         '',
         '- [ ] 🏁 E1 📅 2026-03-01',
         '',
         '- [ ] P (part 2) 🛫 2026-03-02 📅 2026-08-31',
-        '  - [ ] B 📅 2026-06-01',
+        '\t- [ ] B 📅 2026-06-01',
         '',
         '- [ ] 🏁 E2 📅 2026-09-01',
         '',

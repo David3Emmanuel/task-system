@@ -18,11 +18,11 @@ import {
   complete,
   cancel,
   unarchive,
-  addEvent,
-  removeEvent,
+  archiveInTimeline,
   seededRng,
   walkAll,
   emptyDocument,
+  suggestParentDates,
   OpError,
   type TaskDocument,
   type TaskNode,
@@ -53,20 +53,22 @@ const fail = (stderr: string, code = 2): CommandResult => ({ stdout: '', stderr,
 /* locators + shared helpers                                                   */
 /* -------------------------------------------------------------------------- */
 
-/** Build a Locator from --line / --id / --match, in that precedence. */
-function locatorFrom(args: ParsedArgs): Locator | null {
-  const line = optString(args, 'line');
-  if (line !== undefined) {
-    const n = Number(line);
-    // --line is 1-based (as `list` prints it); ops use 0-based source lines.
+/**
+ * Parse one positional locator: `@N` (1-based line, as `list` prints), `#id`,
+ * or any other text as a case-insensitive substring.
+ */
+function locator(loc: string | undefined): Locator | null {
+  if (loc === undefined || loc === '') return null;
+  if (loc.startsWith('@')) {
+    const n = Number(loc.slice(1));
     if (!Number.isInteger(n) || n < 1) return null;
     return { line: n - 1 };
   }
-  const id = optString(args, 'id');
-  if (id !== undefined) return { id };
-  const match = optString(args, 'match');
-  if (match !== undefined) return { match };
-  return null;
+  if (loc.startsWith('#')) {
+    const id = loc.slice(1);
+    return id === '' ? null : { id };
+  }
+  return { match: loc };
 }
 
 function issuesReport(issues: Issue[], json: boolean): string {
@@ -91,44 +93,99 @@ function opResult(doc: TaskDocument, json: boolean): CommandResult {
 }
 
 /* -------------------------------------------------------------------------- */
-/* commands that read a document                                               */
+/* init / format / validate                                                    */
 /* -------------------------------------------------------------------------- */
 
 export function cmdInit(): CommandResult {
   return ok(format(emptyDocument()));
 }
 
-export function cmdParse(text: string, args: ParsedArgs): CommandResult {
-  const doc = parse(text);
-  if (optFlag(args, 'json')) return ok(JSON.stringify(doc, null, 2));
-  // Non-JSON parse is just a re-emit; point users at `format` for that.
-  return ok(format(doc));
-}
-
-export function cmdValidate(text: string, args: ParsedArgs): CommandResult {
+/** `--order --json` envelope: the preview plus what inference suggested. */
+function orderEnvelope(text: string, base: TaskDocument): string {
   const issues = validate(parse(text));
-  const report = issuesReport(issues, optFlag(args, 'json'));
-  return { stdout: report, code: hasBlockingErrors(issues) ? 1 : 0 };
+  const applied = suggestParentDates(base);
+  return JSON.stringify({ text, issues, applied }, null, 2);
 }
 
+/**
+ * `format` owns every text-emitting mode: canonicalize (default, --write,
+ * --check), dump the AST (--ast), or place by inferred parent dates (--order).
+ * `--order` previews; `--order --write` persists that preview.
+ */
 export function cmdFormat(text: string, args: ParsedArgs): CommandResult {
-  const canonical = format(parse(text));
-  if (optFlag(args, 'check')) {
+  const ast = optFlag(args, 'ast');
+  const order = optFlag(args, 'order');
+  const check = optFlag(args, 'check');
+  const write = optFlag(args, 'write');
+  const json = optFlag(args, 'json');
+
+  // --write combines only with --order; --ast and --check stand alone.
+  if ((ast && (order || check || write)) || (check && (order || write))) {
+    return fail('format: --ast and --check stand alone; --write combines only with --order.');
+  }
+
+  if (ast) return ok(JSON.stringify(parse(text), null, 2));
+
+  const doc = parse(text);
+
+  if (order) {
+    // Inferred dates choose event sections only; they are never serialized.
+    // `applied` is computed on the archived document, which is what renders.
+    const base = archiveInTimeline(doc);
+    const out = format(base, { inferOrder: true });
+    if (write) {
+      // Persist the preview. Since inferred dates only narrow a task's legal
+      // range, the written text stays a fixed point of plain `format`.
+      return {
+        stdout: json ? orderEnvelope(out, base) : '',
+        write: out === text ? null : out,
+        code: 0,
+      };
+    }
+    if (json) return ok(orderEnvelope(out, base));
+    return ok(out);
+  }
+
+  const canonical = format(doc);
+  if (check) {
     if (canonical === text) return ok('');
     return { stdout: '', stderr: 'Not canonical. Run `tsk format --write`.', code: 1 };
   }
-  if (optFlag(args, 'write')) {
+  if (write) {
     return { stdout: '', write: canonical === text ? null : canonical, code: 0 };
   }
   return ok(canonical);
 }
 
+/**
+ * `validate` reports issues. `--hints` narrows the report to parent-date hints;
+ * the exit code still reflects the whole document, so a filter cannot turn a
+ * failing file into a passing one.
+ */
+export function cmdValidate(text: string, args: ParsedArgs): CommandResult {
+  const all = validate(parse(text));
+  const shown = optFlag(args, 'hints') ? all.filter((i) => i.code === 'PARENT_DATE_HINT') : all;
+  return {
+    stdout: issuesReport(shown, optFlag(args, 'json')),
+    code: hasBlockingErrors(all) ? 1 : 0,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
+/* list                                                                       */
+/* -------------------------------------------------------------------------- */
+
+const STATUSES = ['open', 'done', 'cancelled'] as const;
+type Status = (typeof STATUSES)[number];
+
 export function cmdList(text: string, args: ParsedArgs): CommandResult {
   const doc = parse(text);
   const json = optFlag(args, 'json');
-  const wantOpen = optFlag(args, 'open');
-  const wantDone = optFlag(args, 'done');
-  const wantCancelled = optFlag(args, 'cancelled');
+  const rawStatus = optString(args, 'status');
+  if (rawStatus !== undefined && !STATUSES.includes(rawStatus as Status)) {
+    return fail(`list: --status must be one of ${STATUSES.join(', ')}.`);
+  }
+  const status = rawStatus as Status | undefined;
 
   const rows: {
     line?: number;
@@ -152,9 +209,9 @@ export function cmdList(text: string, args: ParsedArgs): CommandResult {
   if (doc.archive) collect([...walkAll(doc.archive)]);
 
   let filtered = rows;
-  if (wantOpen) filtered = filtered.filter((r) => !r.checked);
-  if (wantDone) filtered = filtered.filter((r) => r.checked);
-  if (wantCancelled) filtered = filtered.filter((r) => r.cancelled);
+  if (status === 'open') filtered = filtered.filter((r) => !r.checked);
+  else if (status === 'done') filtered = filtered.filter((r) => r.checked);
+  else if (status === 'cancelled') filtered = filtered.filter((r) => r.cancelled);
 
   if (json) return ok(JSON.stringify(filtered, null, 2));
   if (filtered.length === 0) return ok('(no tasks)');
@@ -177,17 +234,14 @@ export function cmdAdd(text: string, args: ParsedArgs): CommandResult {
   const body = args.positionals.join(' ').trim();
   if (!body) return fail('add: task text is required.');
 
-  const parent = optString(args, 'parent');
-  const parentLine = optString(args, 'parent-line');
+  const rawParent = optString(args, 'parent');
   let parentLocator: Locator | undefined;
-  if (parentLine !== undefined) {
-    const n = Number(parentLine);
-    if (!Number.isInteger(n) || n < 1) {
-      return fail('add: --parent-line must be a valid 1-based line number (as shown by `list`).');
+  if (rawParent !== undefined) {
+    const parsed = locator(rawParent);
+    if (!parsed) {
+      return fail('add: --parent must be @line (1-based), #id, or text.');
     }
-    parentLocator = { line: n - 1 };
-  } else if (parent !== undefined) {
-    parentLocator = { match: parent };
+    parentLocator = parsed;
   }
 
   const doc = add(parse(text), {
@@ -202,8 +256,8 @@ export function cmdAdd(text: string, args: ParsedArgs): CommandResult {
 }
 
 export function cmdSet(text: string, args: ParsedArgs): CommandResult {
-  const loc = locatorFrom(args);
-  if (!loc) return fail('set: a --line, --id, or --match locator is required.');
+  const loc = locator(args.positionals[0]);
+  if (!loc) return fail('set: a locator is required (@line, #id, or text).');
   const doc = set(parse(text), loc, {
     text: optString(args, 'text'),
     start: nullable(args, 'start'),
@@ -220,53 +274,38 @@ function nullable(args: ParsedArgs, key: string): string | null | undefined {
   return v === '' ? null : v;
 }
 
-export function cmdComplete(text: string, args: ParsedArgs): CommandResult {
-  const loc = locatorFrom(args);
-  if (!loc) return fail('complete: a --line, --id, or --match locator is required.');
+export function cmdClose(text: string, args: ParsedArgs): CommandResult {
+  const loc = locator(args.positionals[0]);
+  if (!loc) return fail('close: a locator is required (@line, #id, or text).');
+
   const done = optString(args, 'done');
-  if (!done) return fail('complete: --done DATE is required (no wall-clock in the CLI core).');
+  const isCancel = optFlag(args, 'cancel');
+  if (done !== undefined && isCancel) {
+    return fail('close: choose --done DATE or --cancel, not both.');
+  }
+  if (done === undefined && !isCancel) {
+    return fail('close: --done DATE or --cancel is required.');
+  }
+
   const seed = Number(optString(args, 'seed') ?? '1');
-  const doc = complete(parse(text), loc, { done, rng: seededRng(seed) });
-  return opResult(doc, optFlag(args, 'json'));
+  const doc = parse(text);
+  const next = isCancel
+    ? cancel(doc, loc, { rng: seededRng(seed) })
+    : complete(doc, loc, { done: done!, rng: seededRng(seed) });
+  return opResult(next, optFlag(args, 'json'));
 }
 
-export function cmdCancel(text: string, args: ParsedArgs): CommandResult {
-  const loc = locatorFrom(args);
-  if (!loc) return fail('cancel: a --line, --id, or --match locator is required.');
-  const seed = Number(optString(args, 'seed') ?? '1');
-  const doc = cancel(parse(text), loc, { rng: seededRng(seed) });
-  return opResult(doc, optFlag(args, 'json'));
-}
-
-export function cmdUnarchive(text: string, args: ParsedArgs): CommandResult {
-  const loc = locatorFrom(args);
-  if (!loc) return fail('unarchive: a --line, --id, or --match locator is required.');
-  const doc = unarchive(parse(text), loc);
-  return opResult(doc, optFlag(args, 'json'));
+export function cmdReopen(text: string, args: ParsedArgs): CommandResult {
+  const loc = locator(args.positionals[0]);
+  if (!loc) return fail('reopen: a locator is required (@line, #id, or text).');
+  return opResult(unarchive(parse(text), loc), optFlag(args, 'json'));
 }
 
 export function cmdRm(text: string, args: ParsedArgs): CommandResult {
-  const loc = locatorFrom(args);
-  if (!loc) return fail('rm: a --line, --id, or --match locator is required.');
+  const loc = locator(args.positionals[0]);
+  if (!loc) return fail('rm: a locator is required (@line, #id, or text).');
   const doc = rm(parse(text), loc, { recursive: optFlag(args, 'recursive') });
   return opResult(doc, optFlag(args, 'json'));
-}
-
-export function cmdEvent(text: string, args: ParsedArgs): CommandResult {
-  const sub = args.positionals[0];
-  if (sub === 'add') {
-    const body = args.positionals.slice(1).join(' ').trim();
-    if (!body) return fail('event add: text is required.');
-    const due = optString(args, 'due');
-    if (!due) return fail('event add: --due DATE is required.');
-    return opResult(addEvent(parse(text), body, due), optFlag(args, 'json'));
-  }
-  if (sub === 'rm') {
-    const loc = locatorFrom(args);
-    if (!loc) return fail('event rm: a --line, --id, or --match locator is required.');
-    return opResult(removeEvent(parse(text), loc), optFlag(args, 'json'));
-  }
-  return fail('event: expected subcommand `add` or `rm`.');
 }
 
 /** Map an OpError thrown by a command into a soft failure result. */
