@@ -73,7 +73,7 @@ export function Toolbar({
 
       {showEvent ? (
         <form className="add-form event-form" onSubmit={submitEvent}>
-          <span className="flag">🏁</span>
+          <span className="flag">🚩</span>
           <input
             className="grow"
             value={ev.text}

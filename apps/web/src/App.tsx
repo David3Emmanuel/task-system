@@ -72,13 +72,13 @@ function clampSplit(pct: number, width: number): number {
 
 const SAMPLE = `# Launch plan
 
-- [ ] 🏁 Kickoff 📅 2026-03-02
+- [ ] 🚩 Kickoff 📅 2026-03-02
 - [ ] Finalize scope 📅 2026-03-06
 - [ ] Research competitors 🛫 2026-03-03 📅 2026-03-07
 - [ ] Draft proposal
 \t- [ ] Outline
 \t- [ ] Budget estimate 📅 2026-03-10
-- [ ] 🏁 Review 📅 2026-03-14
+- [ ] 🚩 Review 📅 2026-03-14
 - [ ] Ship v1 📅 2026-03-20
 
 ## Archive
@@ -97,7 +97,12 @@ function loadInitial(): string {
   return SAMPLE;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+/** Today as `YYYY-MM-DD` in the user's time zone. */
+const today = () => {
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+};
 
 interface Toast {
   message: string;
@@ -112,7 +117,7 @@ export function App() {
   const { text, mode, notice, fileName, updateText, saveState, demoCause, retry, retrySave } =
     useDocument(loadInitial());
   const doc = useMemo(() => parse(text), [text]);
-  const issues = useMemo(() => validate(doc), [doc]);
+  const issues = useMemo(() => validate(doc, { today: today() }), [doc]);
 
   const [view, setView] = useState<View>(() => loadView() ?? (isWideScreen() ? 'split' : 'tasks'));
   const [splitPct, setSplitPct] = useState<number>(loadSplit);
@@ -158,7 +163,10 @@ export function App() {
     return () => window.clearTimeout(id);
   }, [toast]);
 
-  const commit = useCallback((next: TaskDocument) => updateText(format(next)), [updateText]);
+  const commit = useCallback(
+    (next: TaskDocument) => updateText(format(next, { today: today() })),
+    [updateText],
+  );
 
   /** Apply a document operation, offering Undo for the previous text. */
   const act = useCallback(
@@ -317,7 +325,7 @@ export function App() {
           )}
 
           <button
-            onClick={() => replaceAll(format(doc), 'Reformatted')}
+            onClick={() => replaceAll(format(doc, { today: today() }), 'Reformatted')}
             title="Reformat to canonical order"
           >
             Format
@@ -339,7 +347,7 @@ export function App() {
               <button
                 onClick={(e) => {
                   closeMenu(e);
-                  replaceAll(format(emptyDocument()), 'Cleared the document');
+                  replaceAll(format(emptyDocument(), { today: today() }), 'Cleared the document');
                 }}
               >
                 Clear document

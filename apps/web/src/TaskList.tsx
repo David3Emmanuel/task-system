@@ -14,7 +14,7 @@ export interface TaskCallbacks {
 
 interface Props {
   timeline: TimelineNode[];
-  archive: TaskNode[] | null;
+  archive: TimelineNode[] | null;
   callbacks: TaskCallbacks;
 }
 
@@ -203,7 +203,7 @@ function TaskRow({
           aria-label={`${node.text} — ${region === 'archive' ? 'reopen' : 'complete'}`}
           onChange={() => callbacks.onToggle(node, region)}
         />
-        {node.isEvent && <span className="flag">🏁</span>}
+        {node.isEvent && <span className="flag">🚩</span>}
         <span className="text">{node.text}</span>
         {node.dates.start && <Chip emoji={EMOJI.start} value={node.dates.start} kind="start" />}
         {node.dates.due && <Chip emoji={EMOJI.due} value={node.dates.due} kind="due" />}
