@@ -184,7 +184,7 @@ describe('prepareServeFile', () => {
   test('creates a missing file with an empty document', () => {
     const dir = tmp();
     const file = join(dir, 'sub', 'tasks.md'); // parent dir does not exist
-    expect(prepareServeFile(file, false)).toBe('created');
+    expect(prepareServeFile(file, false, '2026-12-23')).toBe('created');
     expect(existsSync(file)).toBe(true);
     expect(readFileSync(file, 'utf8')).toBe('');
   });
@@ -193,7 +193,7 @@ describe('prepareServeFile', () => {
     const dir = tmp();
     const file = join(dir, 'tasks.md');
     writeFileSync(file, '- [ ] B 📅 2026-08-20\n- [ ] A 📅 2026-08-10\n');
-    expect(prepareServeFile(file, false)).toBe('unchanged');
+    expect(prepareServeFile(file, false, '2026-12-23')).toBe('unchanged');
     expect(readFileSync(file, 'utf8')).toBe('- [ ] B 📅 2026-08-20\n- [ ] A 📅 2026-08-10\n');
   });
 
@@ -201,7 +201,7 @@ describe('prepareServeFile', () => {
     const dir = tmp();
     const file = join(dir, 'tasks.md');
     writeFileSync(file, '- [ ] B 📅 2026-08-20\n- [ ] A 📅 2026-08-10\n');
-    expect(prepareServeFile(file, true)).toBe('formatted');
+    expect(prepareServeFile(file, true, '2026-12-23')).toBe('formatted');
     // Canonical order sorts A (earlier due) before B.
     const out = readFileSync(file, 'utf8');
     expect(out.indexOf('A')).toBeLessThan(out.indexOf('B'));
@@ -211,6 +211,6 @@ describe('prepareServeFile', () => {
     const dir = tmp();
     const file = join(dir, 'tasks.md');
     writeFileSync(file, '- [ ] A 📅 2026-08-10\n- [ ] B 📅 2026-08-20\n');
-    expect(prepareServeFile(file, true)).toBe('unchanged');
+    expect(prepareServeFile(file, true, '2026-12-23')).toBe('unchanged');
   });
 });

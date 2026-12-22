@@ -1,7 +1,7 @@
 /**
  * Command implementations, kept free of process/file concerns so they can be
  * unit-tested directly. Each command takes the current document text (when it
- * needs one) plus parsed args and returns a CommandResult describing what to
+ * needs one), parsed args, and today's date (when it needs that), and returns a CommandResult describing what to
  * print, whether to write the file back, and the process exit code.
  *
  * Exit codes: 0 success, 1 validation/soft failure, 2 usage/hard error.
@@ -18,18 +18,19 @@ import {
   complete,
   cancel,
   unarchive,
-  archiveInTimeline,
   seededRng,
   walkAll,
   emptyDocument,
-  suggestParentDates,
+  isRealDate,
   OpError,
   type TaskDocument,
   type TaskNode,
   type Locator,
   type Issue,
+  type IsoDate,
 } from '@task-system/core';
-import { optFlag, optString, type ParsedArgs } from './args.js';
+import { optFlag, optString, UsageError, type ParsedArgs } from './args.js';
+import { migrateMilestones } from './migrate.js';
 
 export interface CommandResult {
   /** Text to print to stdout. */
@@ -71,8 +72,20 @@ function locator(loc: string | undefined): Locator | null {
   return { match: loc };
 }
 
+/** Core lines are 0-based; everything the CLI prints is 1-based, like `@N`. */
+function jsonIssues(issues: Issue[]): Issue[] {
+  return issues.map((i) => (i.line === undefined ? i : { ...i, line: i.line + 1 }));
+}
+
+/** A date option, refused unless it is real. `''` is only meaningful to `set`. */
+function optDate(args: ParsedArgs, key: string): IsoDate | undefined {
+  const value = optString(args, key);
+  if (value === undefined || isRealDate(value)) return value;
+  throw new UsageError(`--${key} must be a real YYYY-MM-DD date, not "${value}".`);
+}
+
 function issuesReport(issues: Issue[], json: boolean): string {
-  if (json) return JSON.stringify(issues, null, 2);
+  if (json) return JSON.stringify(jsonIssues(issues), null, 2);
   if (issues.length === 0) return 'No issues.';
   return issues
     .map((i) => {
@@ -83,9 +96,9 @@ function issuesReport(issues: Issue[], json: boolean): string {
 }
 
 /** Serialize an op result: canonical text, plus --json envelope when asked. */
-function opResult(doc: TaskDocument, json: boolean): CommandResult {
-  const text = format(doc);
-  const issues = validate(parse(text));
+function opResult(doc: TaskDocument, json: boolean, today: IsoDate): CommandResult {
+  const text = format(doc, { today });
+  const issues = jsonIssues(validate(parse(text), { today }));
   if (json) {
     return ok(JSON.stringify({ text, issues }, null, 2), text);
   }
@@ -96,65 +109,37 @@ function opResult(doc: TaskDocument, json: boolean): CommandResult {
 /* init / format / validate                                                    */
 /* -------------------------------------------------------------------------- */
 
-export function cmdInit(): CommandResult {
-  return ok(format(emptyDocument()));
-}
-
-/** `--order --json` envelope: the preview plus what inference suggested. */
-function orderEnvelope(text: string, base: TaskDocument): string {
-  const issues = validate(parse(text));
-  const applied = suggestParentDates(base);
-  return JSON.stringify({ text, issues, applied }, null, 2);
+export function cmdInit(today: IsoDate): CommandResult {
+  return ok(format(emptyDocument(), { today }));
 }
 
 /**
- * `format` owns every text-emitting mode: canonicalize (default, --write,
- * --check), dump the AST (--ast), or place by inferred parent dates (--order).
- * `--order` previews; `--order --write` persists that preview.
+ * `format` prints the canonical text, or saves it (--write), verifies it
+ * (--check), or dumps the AST (--ast).
  */
-export function cmdFormat(text: string, args: ParsedArgs): CommandResult {
-  const ast = optFlag(args, 'ast');
-  const order = optFlag(args, 'order');
-  const check = optFlag(args, 'check');
-  const write = optFlag(args, 'write');
-  const json = optFlag(args, 'json');
-
-  // --write combines only with --order; --ast and --check stand alone.
-  if ((ast && (order || check || write)) || (check && (order || write))) {
-    return fail('format: --ast and --check stand alone; --write combines only with --order.');
-  }
-
-  if (ast) return ok(JSON.stringify(parse(text), null, 2));
+export function cmdFormat(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
+  const modes = ['write', 'check', 'ast'].filter((mode) => optFlag(args, mode));
+  if (modes.length > 1) return fail('format: use only one of --write, --check, and --ast.');
 
   const doc = parse(text);
-
-  if (order) {
-    // Inferred dates choose event sections only; they are never serialized.
-    // `applied` is computed on the archived document, which is what renders.
-    const base = archiveInTimeline(doc);
-    const out = format(base, { inferOrder: true });
-    if (write) {
-      // Persist the preview. Since inferred dates only narrow a task's legal
-      // range, the written text stays a fixed point of plain `format`.
-      return {
-        stdout: json ? orderEnvelope(out, base) : '',
-        write: out === text ? null : out,
-        code: 0,
-      };
-    }
-    if (json) return ok(orderEnvelope(out, base));
-    return ok(out);
+  if (optFlag(args, 'ast')) {
+    const oneBased = (key: string, value: unknown) =>
+      key === 'sourceLine' ? (value as number) + 1 : value;
+    return ok(JSON.stringify(doc, oneBased, 2));
   }
 
-  const canonical = format(doc);
-  if (check) {
+  const canonical = format(doc, { today });
+  if (optFlag(args, 'check')) {
     if (canonical === text) return ok('');
     return { stdout: '', stderr: 'Not canonical. Run `tsk format --write`.', code: 1 };
   }
-  if (write) {
-    return { stdout: '', write: canonical === text ? null : canonical, code: 0 };
+  const issues = jsonIssues(validate(parse(canonical), { today }));
+  const envelope = JSON.stringify({ text: canonical, issues }, null, 2);
+  const json = optFlag(args, 'json');
+  if (optFlag(args, 'write')) {
+    return ok(json ? envelope : '', canonical === text ? null : canonical);
   }
-  return ok(canonical);
+  return ok(json ? envelope : canonical);
 }
 
 /**
@@ -162,8 +147,8 @@ export function cmdFormat(text: string, args: ParsedArgs): CommandResult {
  * the exit code still reflects the whole document, so a filter cannot turn a
  * failing file into a passing one.
  */
-export function cmdValidate(text: string, args: ParsedArgs): CommandResult {
-  const all = validate(parse(text));
+export function cmdValidate(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
+  const all = validate(parse(text), { today });
   const shown = optFlag(args, 'hints') ? all.filter((i) => i.code === 'PARENT_DATE_HINT') : all;
   return {
     stdout: issuesReport(shown, optFlag(args, 'json')),
@@ -197,7 +182,7 @@ export function cmdList(text: string, args: ParsedArgs): CommandResult {
   const collect = (nodes: TaskNode[]) => {
     for (const n of nodes) {
       rows.push({
-        line: n.sourceLine,
+        line: n.sourceLine === undefined ? undefined : n.sourceLine + 1,
         checked: n.checked,
         cancelled: n.cancelled,
         event: n.isEvent,
@@ -218,8 +203,8 @@ export function cmdList(text: string, args: ParsedArgs): CommandResult {
   const body = filtered
     .map((r) => {
       const box = r.cancelled ? '[-]' : r.checked ? '[x]' : '[ ]';
-      const marker = r.event ? '🏁 ' : '';
-      const at = r.line !== undefined ? `${r.line + 1}\t` : '\t';
+      const marker = r.event ? '🚩 ' : '';
+      const at = r.line !== undefined ? `${r.line}\t` : '\t';
       return `${at}${box} ${marker}${r.text}`;
     })
     .join('\n');
@@ -230,11 +215,15 @@ export function cmdList(text: string, args: ParsedArgs): CommandResult {
 /* mutating commands                                                           */
 /* -------------------------------------------------------------------------- */
 
-export function cmdAdd(text: string, args: ParsedArgs): CommandResult {
+export function cmdAdd(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const body = args.positionals.join(' ').trim();
   if (!body) return fail('add: task text is required.');
 
+  const isEvent = optFlag(args, 'event');
   const rawParent = optString(args, 'parent');
+  if (isEvent && rawParent !== undefined) {
+    return fail('add: a milestone is always top-level; drop --parent or --event.');
+  }
   let parentLocator: Locator | undefined;
   if (rawParent !== undefined) {
     const parsed = locator(rawParent);
@@ -246,16 +235,16 @@ export function cmdAdd(text: string, args: ParsedArgs): CommandResult {
 
   const doc = add(parse(text), {
     text: body,
-    start: optString(args, 'start'),
-    due: optString(args, 'due'),
-    created: optString(args, 'created'),
-    isEvent: optFlag(args, 'event'),
+    start: optDate(args, 'start'),
+    due: optDate(args, 'due'),
+    created: optDate(args, 'created'),
+    isEvent,
     parent: parentLocator,
   });
-  return opResult(doc, optFlag(args, 'json'));
+  return opResult(doc, optFlag(args, 'json'), today);
 }
 
-export function cmdSet(text: string, args: ParsedArgs): CommandResult {
+export function cmdSet(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const loc = locator(args.positionals[0]);
   if (!loc) return fail('set: a locator is required (@line, #id, or text).');
   const doc = set(parse(text), loc, {
@@ -264,52 +253,81 @@ export function cmdSet(text: string, args: ParsedArgs): CommandResult {
     due: nullable(args, 'due'),
     created: nullable(args, 'created'),
   });
-  return opResult(doc, optFlag(args, 'json'));
+  return opResult(doc, optFlag(args, 'json'), today);
 }
 
 /** A `--field ""` (empty) clears the field; absent leaves it unchanged. */
 function nullable(args: ParsedArgs, key: string): string | null | undefined {
-  const v = optString(args, key);
-  if (v === undefined) return undefined;
-  return v === '' ? null : v;
+  return optString(args, key) === '' ? null : optDate(args, key);
 }
 
-export function cmdClose(text: string, args: ParsedArgs): CommandResult {
+export function cmdClose(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const loc = locator(args.positionals[0]);
   if (!loc) return fail('close: a locator is required (@line, #id, or text).');
 
-  const done = optString(args, 'done');
+  const done = optDate(args, 'done');
   const isCancel = optFlag(args, 'cancel');
   if (done !== undefined && isCancel) {
     return fail('close: choose --done DATE or --cancel, not both.');
   }
-  if (done === undefined && !isCancel) {
-    return fail('close: --done DATE or --cancel is required.');
-  }
-
   const seed = Number(optString(args, 'seed') ?? '1');
+  if (!Number.isInteger(seed)) return fail('close: --seed must be a whole number.');
+
   const doc = parse(text);
+  const rng = seededRng(seed);
   const next = isCancel
-    ? cancel(doc, loc, { rng: seededRng(seed) })
-    : complete(doc, loc, { done: done!, rng: seededRng(seed) });
-  return opResult(next, optFlag(args, 'json'));
+    ? cancel(doc, loc, { rng })
+    : complete(doc, loc, { done: done ?? today, replaceDone: done !== undefined, rng });
+  return opResult(next, optFlag(args, 'json'), today);
 }
 
-export function cmdReopen(text: string, args: ParsedArgs): CommandResult {
+export function cmdReopen(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const loc = locator(args.positionals[0]);
   if (!loc) return fail('reopen: a locator is required (@line, #id, or text).');
-  return opResult(unarchive(parse(text), loc), optFlag(args, 'json'));
+  return opResult(unarchive(parse(text), loc), optFlag(args, 'json'), today);
 }
 
-export function cmdRm(text: string, args: ParsedArgs): CommandResult {
+export function cmdRm(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const loc = locator(args.positionals[0]);
   if (!loc) return fail('rm: a locator is required (@line, #id, or text).');
   const doc = rm(parse(text), loc, { recursive: optFlag(args, 'recursive') });
-  return opResult(doc, optFlag(args, 'json'));
+  return opResult(doc, optFlag(args, 'json'), today);
 }
 
-/** Map an OpError thrown by a command into a soft failure result. */
-export function opErrorResult(err: unknown): CommandResult {
+/** Map an error thrown by a command into a result; anything unexpected propagates. */
+export function errorResult(command: string, err: unknown): CommandResult {
+  if (err instanceof UsageError) return fail(`${command}: ${err.message}`);
   if (err instanceof OpError) return { stdout: '', stderr: `${err.code}: ${err.message}`, code: 1 };
   throw err;
+}
+
+/* -------------------------------------------------------------------------- */
+/* migrate                                                                     */
+/* -------------------------------------------------------------------------- */
+
+/** Preview the `🏁` to `🚩` conversion, or save it with --write. */
+export function cmdMigrate(text: string, args: ParsedArgs): CommandResult {
+  const { text: migrated, changes } = migrateMilestones(text);
+  if (changes.length === 0) return ok('No old milestones found.');
+  const write = optFlag(args, 'write');
+  const list = changes.map((c) => `${c.line}\t${c.before}\n\t${c.after}`).join('\n');
+  const summary = write
+    ? `Converted ${changes.length} line(s).`
+    : `${changes.length} line(s) would change. Add --write to save.`;
+  return ok(`${list}\n${summary}`, write ? migrated : null);
+}
+
+/**
+ * What saving did, or declined to do, to repeating tasks ticked by hand. These
+ * are easy to miss because the command was usually about another task.
+ */
+export function repeatNotes(before: string): string | undefined {
+  const doc = parse(before);
+  const ticked = new Set(
+    [...walkAll(doc.timeline)].filter((t) => t.checked).map((t) => t.sourceLine),
+  );
+  const notes = validate(doc).filter(
+    (i) => (i.code === 'REPEAT_ENDED' || i.code === 'UNREADABLE_REPEAT') && ticked.has(i.line),
+  );
+  return notes.length === 0 ? undefined : issuesReport(notes, false);
 }

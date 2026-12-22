@@ -3,18 +3,20 @@
  * tests drive the CLI with an in-memory filesystem and never spawn a process.
  */
 
-import { parseArgs } from './args.js';
+import { parseArgs, UsageError, type OptionSpec, type ParsedArgs } from './args.js';
 import {
   cmdAdd,
   cmdClose,
   cmdFormat,
   cmdInit,
   cmdList,
+  cmdMigrate,
   cmdReopen,
   cmdRm,
   cmdSet,
   cmdValidate,
-  opErrorResult,
+  errorResult,
+  repeatNotes,
   type CommandResult,
 } from './commands.js';
 
@@ -23,99 +25,83 @@ export interface Io {
   readText(path: string): string;
   writeTextAtomic(path: string, text: string): void;
   fileExists(path: string): boolean;
+  /** Today as `YYYY-MM-DD` in the user's time zone. */
+  today(): string;
+}
+
+interface Command extends OptionSpec {
+  /** Most arguments allowed after the file. */
+  args: number;
+  run: (text: string, args: ParsedArgs, today: string) => CommandResult;
 }
 
 /** Commands that operate on a file argument (everything except `init`). */
-const FILE_COMMANDS = new Set([
-  'format',
-  'validate',
-  'list',
-  'add',
-  'set',
-  'close',
-  'reopen',
-  'rm',
-]);
+const COMMANDS: Record<string, Command | undefined> = {
+  format: { args: 0, flags: ['write', 'check', 'ast', 'json'], run: cmdFormat },
+  validate: { args: 0, flags: ['hints', 'json'], run: cmdValidate },
+  list: { args: 0, flags: ['json'], values: ['status'], run: cmdList },
+  add: {
+    args: Infinity,
+    flags: ['event', 'json'],
+    values: ['start', 'due', 'created', 'parent'],
+    run: cmdAdd,
+  },
+  set: { args: 1, flags: ['json'], values: ['text', 'start', 'due', 'created'], run: cmdSet },
+  close: { args: 1, flags: ['cancel', 'json'], values: ['done', 'seed'], run: cmdClose },
+  reopen: { args: 1, flags: ['json'], run: cmdReopen },
+  rm: { args: 1, flags: ['recursive', 'json'], run: cmdRm },
+  migrate: { args: 0, flags: ['write'], run: cmdMigrate },
+};
 
 const USAGE = `tsk <command> [file] [options]
 
 Commands:
   init                                   print an empty canonical document
-  format <file> [--write [--order]|--check|--ast|--order] [--json]
-                                         canonicalize, verify, dump the AST, or
-                                         place by inferred dates (--write persists)
-  validate <file> [--hints] [--json]     report constraint issues (exit 1 on error)
+  format <file> [--write|--check|--ast] [--json]
+                                         preview, save, verify, or dump the AST
+  validate <file> [--hints] [--json]     report issues (exit 1 on error)
   list <file> [--status open|done|cancelled] [--json]
                                          list tasks
   add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
   set <file> LOC [--text T --start D --due D --created D] [--json]
-  close <file> LOC (--done D | --cancel) [--seed N] [--json]
+  close <file> LOC [--done D | --cancel] [--seed N] [--json]
+                                         archive a task (done today by default)
   reopen <file> LOC [--json]             move an archived task back to the timeline
-  rm <file> LOC [--recursive] [--json]   remove a task (or an event)
+  rm <file> LOC [--recursive] [--json]   remove a task or milestone
+  migrate <file> [--write]               convert old 🏁 milestones to 🚩
   serve <file> [--port N] [--format]     serve the web app backed by <file>
 
-LOC is @N (1-based line, as \`list\` prints), #id, or case-insensitive text.
-Dates are ISO YYYY-MM-DD.`;
+LOC is @N (a line number, as \`list\` prints), #id, or case-insensitive text.
+Dates are YYYY-MM-DD; in \`set\`, an empty value (--due "") clears one.`;
 
 export function run(argv: string[], io: Io): CommandResult {
-  const [command, ...rest] = argv;
-  if (!command || command === 'help' || command === '--help') {
-    return { stdout: USAGE, code: command ? 0 : 2 };
+  const [name, ...rest] = argv;
+  if (!name || name === 'help' || name === '--help' || rest.includes('--help')) {
+    return { stdout: USAGE, code: name ? 0 : 2 };
   }
+  if (name === 'init') return cmdInit(io.today());
 
-  if (command === 'init') {
-    return cmdInit();
-  }
+  const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
+  if (!command) return { stdout: '', stderr: `Unknown command: ${name}\n\n${USAGE}`, code: 2 };
 
-  if (!FILE_COMMANDS.has(command)) {
-    return { stdout: '', stderr: `Unknown command: ${command}\n\n${USAGE}`, code: 2 };
-  }
-
-  const filePath = rest[0];
-  if (!filePath) return { stdout: '', stderr: `${command}: a file path is required.`, code: 2 };
-  if (!io.fileExists(filePath)) {
-    return { stdout: '', stderr: `${command}: file not found: ${filePath}`, code: 2 };
-  }
-
-  const args = parseArgs(rest.slice(1));
-  const text = io.readText(filePath);
-
-  let result: CommandResult;
   try {
-    result = dispatch(command, text, args);
+    const { positionals, options } = parseArgs(rest, command);
+    const [filePath, ...args] = positionals;
+    if (!filePath) throw new UsageError('a file path is required.');
+    if (!io.fileExists(filePath)) throw new UsageError(`file not found: ${filePath}`);
+    if (args.length > command.args) {
+      const extra = args.slice(command.args).join(' ');
+      throw new UsageError(`unexpected argument: ${extra} (put quotes around text with spaces)`);
+    }
+
+    const text = io.readText(filePath);
+    const result = command.run(text, { positionals: args, options }, io.today());
+    if (result.write != null) {
+      io.writeTextAtomic(filePath, result.write);
+      if (name !== 'migrate') result.stderr ??= repeatNotes(text);
+    }
+    return result;
   } catch (err) {
-    result = opErrorResult(err);
-  }
-
-  if (result.write != null) {
-    io.writeTextAtomic(filePath, result.write);
-  }
-  return result;
-}
-
-function dispatch(
-  command: string,
-  text: string,
-  args: ReturnType<typeof parseArgs>,
-): CommandResult {
-  switch (command) {
-    case 'format':
-      return cmdFormat(text, args);
-    case 'validate':
-      return cmdValidate(text, args);
-    case 'list':
-      return cmdList(text, args);
-    case 'add':
-      return cmdAdd(text, args);
-    case 'set':
-      return cmdSet(text, args);
-    case 'close':
-      return cmdClose(text, args);
-    case 'reopen':
-      return cmdReopen(text, args);
-    case 'rm':
-      return cmdRm(text, args);
-    default:
-      return { stdout: '', stderr: `Unknown command: ${command}`, code: 2 };
+    return errorResult(name, err);
   }
 }

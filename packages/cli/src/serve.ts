@@ -169,18 +169,22 @@ export type ServePrepResult = 'created' | 'formatted' | 'unchanged';
 
 /**
  * Prepare the served file: create it (with an empty document) if missing, and
- * optionally canonicalize it (sort into sections) before the app loads. Returns
+ * optionally canonicalize it before the app loads. Returns
  * what happened so the caller can tell the user. Uses atomic writes.
  */
-export function prepareServeFile(filePath: string, formatFile: boolean): ServePrepResult {
+export function prepareServeFile(
+  filePath: string,
+  formatFile: boolean,
+  today: string,
+): ServePrepResult {
   if (!existsSync(filePath)) {
     mkdirSync(dirname(filePath), { recursive: true });
-    writeTextAtomic(filePath, format(emptyDocument()));
+    writeTextAtomic(filePath, format(emptyDocument(), { today }));
     return 'created';
   }
   if (!formatFile) return 'unchanged';
   const before = readText(filePath);
-  const canonical = format(parse(before));
+  const canonical = format(parse(before), { today });
   if (canonical === before) return 'unchanged';
   writeTextAtomic(filePath, canonical);
   return 'formatted';

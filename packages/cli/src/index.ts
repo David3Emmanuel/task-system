@@ -8,15 +8,15 @@
  */
 import { existsSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileExists, readText, writeTextAtomic } from './io.js';
+import { fileExists, readText, today, writeTextAtomic } from './io.js';
 import { run } from './run.js';
-import { parseArgs, optString, optFlag } from './args.js';
+import { parseArgs, optString, optFlag, UsageError, type ParsedArgs } from './args.js';
 import { startServe, resolveWebRoot, ensureWebBuilt, prepareServeFile } from './serve.js';
 
 const SERVE_USAGE = `tsk serve <file> [--port N] [--format]
   Serve the Task-System web app backed by <file>.
   Creates an empty document if <file> does not exist.
-  --format  canonicalize <file> (sort into sections) before serving.
+  --format  canonicalize <file> before serving.
   Default port: 4173. Binds to 127.0.0.1 only.`;
 
 async function main(): Promise<void> {
@@ -24,12 +24,23 @@ async function main(): Promise<void> {
   const command = argv[0];
 
   if (command === 'serve') {
-    const file = argv[1];
+    if (argv.includes('--help')) {
+      process.stdout.write(`${SERVE_USAGE}\n`);
+      process.exit(0);
+    }
+    let parsed: ParsedArgs;
+    try {
+      parsed = parseArgs(argv.slice(1), { flags: ['format'], values: ['port'] });
+    } catch (err) {
+      if (!(err instanceof UsageError)) throw err;
+      process.stderr.write(`serve: ${err.message}\n\n${SERVE_USAGE}\n`);
+      process.exit(2);
+    }
+    const file = parsed.positionals[0];
     if (!file) {
       process.stderr.write(`serve: a file path is required.\n\n${SERVE_USAGE}\n`);
       process.exit(2);
     }
-    const parsed = parseArgs(argv.slice(2));
     const portRaw = optString(parsed, 'port');
     const formatFlag = optFlag(parsed, 'format');
     const port = portRaw !== undefined ? Number(portRaw) : 4173;
@@ -49,7 +60,7 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     const abs = resolve(file);
-    const prep = prepareServeFile(abs, formatFlag);
+    const prep = prepareServeFile(abs, formatFlag, today());
     if (prep === 'created') console.log(`Created empty document: ${abs}`);
     else if (prep === 'formatted') console.log(`Formatted ${abs} to canonical order.`);
     else if (formatFlag) console.log(`${abs} is already canonical.`);
@@ -66,7 +77,7 @@ async function main(): Promise<void> {
     }
   }
 
-  const result = run(argv, { readText, writeTextAtomic, fileExists });
+  const result = run(argv, { readText, writeTextAtomic, fileExists, today });
 
   if (result.stdout)
     process.stdout.write(result.stdout.endsWith('\n') ? result.stdout : result.stdout + '\n');

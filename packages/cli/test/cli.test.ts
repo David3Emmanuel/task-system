@@ -18,6 +18,9 @@ class MemoryIo implements Io {
   fileExists(path: string): boolean {
     return this.files.has(path);
   }
+  today(): string {
+    return '2026-12-23';
+  }
 }
 
 const FILE = 'tasks.md';
@@ -66,7 +69,7 @@ describe('read commands', () => {
 
     const issues = JSON.parse(run(['validate', FILE, '--hints', '--json'], io).stdout);
     expect(issues).toHaveLength(1);
-    expect(issues[0]).toMatchObject({ code: 'PARENT_DATE_HINT', severity: 'info', line: 2 });
+    expect(issues[0]).toMatchObject({ code: 'PARENT_DATE_HINT', severity: 'info', line: 3 });
   });
 
   test('validate --hints keeps the blocking exit code', () => {
@@ -111,89 +114,6 @@ describe('read commands', () => {
     expect(run(['list', FILE, '--status', 'archived'], io).code).toBe(2);
   });
 
-  test('format --order previews placement by inferred dates without writing', () => {
-    io.files.set(
-      FILE,
-      [
-        '# T',
-        '',
-        '- [ ] 🏁 E1 📅 2026-12-07',
-        '',
-        '- [ ] Parent 🛫 2026-11-30',
-        '  - [ ] Child 📅 2026-12-06',
-        '',
-        '- [ ] 🏁 E2 📅 2026-12-21',
-        '',
-      ].join('\n'),
-    );
-    const before = io.files.get(FILE);
-
-    const r = run(['format', FILE, '--order'], io);
-    expect(r.code).toBe(0);
-    expect(r.write ?? null).toBeNull();
-    expect(io.files.get(FILE)).toBe(before);
-    expect(r.stdout.indexOf('Parent')).toBeLessThan(r.stdout.indexOf('🏁 E1'));
-    expect(r.stdout).toMatch(/^- \[ \] Parent 🛫 2026-11-30$/m);
-  });
-
-  test('format --order --json returns text, issues, and applied', () => {
-    io.files.set(FILE, '# T\n\n- [ ] Parent 🛫 2026-11-30\n  - [ ] Child 📅 2026-12-07\n');
-    const env = JSON.parse(run(['format', FILE, '--order', '--json'], io).stdout);
-    expect(env.text).toContain('Parent');
-    expect(Array.isArray(env.issues)).toBe(true);
-    expect(env.applied).toHaveLength(1);
-  });
-
-  test('format --order --write persists the inferred placement', () => {
-    io.files.set(
-      FILE,
-      [
-        '# T',
-        '',
-        '- [ ] Parent 📅 2026-03-20',
-        '  - [ ] Child 🛫 2026-03-12',
-        '',
-        '- [ ] 🏁 E1 📅 2026-03-05',
-        '',
-        '- [ ] 🏁 E2 📅 2026-03-10',
-        '',
-      ].join('\n'),
-    );
-
-    const r = run(['format', FILE, '--order', '--write'], io);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toBe('');
-
-    const written = io.files.get(FILE)!;
-    expect(written.indexOf('Parent')).toBeGreaterThan(written.indexOf('🏁 E1'));
-    expect(written.indexOf('Parent')).toBeGreaterThan(written.indexOf('🏁 E2'));
-    // Dates are not invented: the parent still has only its written due date.
-    expect(written).toMatch(/^- \[ \] Parent 📅 2026-03-20$/m);
-
-    // The preview is a fixed point: plain --check accepts what --write wrote.
-    expect(run(['format', FILE, '--check'], io).code).toBe(0);
-
-    // Second run is a no-op, so the file is left alone.
-    const again = run(['format', FILE, '--order', '--write'], io);
-    expect(again.code).toBe(0);
-    expect(again.write ?? null).toBeNull();
-    expect(io.files.get(FILE)).toBe(written);
-  });
-
-  test('format --order --write --json reports the envelope and writes', () => {
-    io.files.set(FILE, '# T\n\n- [ ] Parent 🛫 2026-11-30\n  - [ ] Child 📅 2026-12-07\n');
-    const r = run(['format', FILE, '--order', '--write', '--json'], io);
-    expect(r.code).toBe(0);
-    const env = JSON.parse(r.stdout);
-    expect(env.text).toBe(io.files.get(FILE));
-    expect(env.applied).toHaveLength(1);
-  });
-
-  test('format --order still rejects --check and --ast', () => {
-    expect(run(['format', FILE, '--order', '--check'], io).code).toBe(2);
-    expect(run(['format', FILE, '--order', '--ast'], io).code).toBe(2);
-  });
-
   test('help lists the consolidated surface', () => {
     const help = run(['help'], io).stdout;
     expect(help).toContain('close');
@@ -203,12 +123,12 @@ describe('read commands', () => {
     expect(help).not.toContain('--parent-line');
   });
 
-  test('@line uses the 1-based number that list prints', () => {
+  test('@line uses the number that list prints, in text and JSON', () => {
     // `list` prints Alpha at line 3 (1-based: title=1, blank=2, Alpha=3).
     const listed = run(['list', FILE, '--json'], io);
     const alpha = JSON.parse(listed.stdout).find((r: { text: string }) => r.text === 'Alpha');
-    const oneBased = alpha.line + 1;
-    run(['set', FILE, `@${oneBased}`, '--text', 'Renamed'], io);
+    expect(alpha.line).toBe(3);
+    run(['set', FILE, `@${alpha.line}`, '--text', 'Renamed'], io);
     expect(io.files.get(FILE)).toContain('- [ ] Renamed');
     expect(io.files.get(FILE)).not.toContain('Alpha');
   });
@@ -274,15 +194,16 @@ describe('mutating commands persist canonical text', () => {
     expect(io.files.get(FILE)).not.toContain('[-] Beta');
   });
 
-  test('close requires exactly one of --done and --cancel', () => {
-    expect(run(['close', FILE, 'Alpha'], io).code).toBe(2);
+  test('close refuses --done together with --cancel', () => {
     expect(run(['close', FILE, 'Alpha', '--done', '2026-08-09', '--cancel'], io).code).toBe(2);
   });
 
-  test('close --done moves the task to the archive', () => {
-    const missing = run(['close', FILE, 'Alpha'], io);
-    expect(missing.code).toBe(2);
+  test('close uses today when --done is left out', () => {
+    expect(run(['close', FILE, 'Alpha'], io).code).toBe(0);
+    expect(io.files.get(FILE)).toContain('- [x] Alpha 📅 2026-08-10 ✅ 2026-12-23');
+  });
 
+  test('close --done moves the task to the archive', () => {
     const r = run(['close', FILE, 'Alpha', '--done', '2026-08-09'], io);
     expect(r.code).toBe(0);
     const out = io.files.get(FILE)!;
@@ -311,11 +232,11 @@ describe('mutating commands persist canonical text', () => {
   test('add --event inserts a milestone', () => {
     const r = run(['add', FILE, 'Launch', '--due', '2026-09-01', '--event'], io);
     expect(r.code).toBe(0);
-    expect(io.files.get(FILE)).toContain('- [ ] 🏁 Launch 📅 2026-09-01');
+    expect(io.files.get(FILE)).toContain('- [ ] 🚩 Launch 📅 2026-09-01');
   });
 
   test('rm removes a milestone', () => {
-    io.files.set(FILE, '- [ ] 🏁 Launch 📅 2026-09-01\n- [ ] Alpha\n');
+    io.files.set(FILE, '- [ ] 🚩 Launch 📅 2026-09-01\n- [ ] Alpha\n');
     const r = run(['rm', FILE, '@1'], io);
     expect(r.code).toBe(0);
     expect(io.files.get(FILE)).not.toContain('Launch');
@@ -345,5 +266,79 @@ describe('errors', () => {
   test('reopening a missing task is a soft error', () => {
     const r = run(['reopen', FILE, 'ghost'], io);
     expect(r.code).toBe(1);
+  });
+});
+
+describe('mistakes are refused, and change nothing', () => {
+  const refused = (argv: string[], code: number, message: string) => {
+    const before = io.files.get(FILE);
+    const r = run(argv, io);
+    expect(r.code).toBe(code);
+    expect(r.stderr).toContain(message);
+    expect(io.files.get(FILE)).toBe(before);
+  };
+
+  test('text matching several tasks lists them', () => {
+    io.files.set(FILE, '- [ ] P\n\t- [ ] child one\n\t- [ ] child two\n');
+    refused(['set', FILE, 'child', '--due', '2026-01-02'], 1, '@3\tchild two');
+  });
+
+  test('dates that do not exist', () => {
+    refused(['set', FILE, 'Alpha', '--due', '2026-13-45'], 2, '2026-13-45');
+    refused(['add', FILE, 'X', '--start', 'tomorrow'], 2, 'tomorrow');
+    refused(['close', FILE, 'Alpha', '--done', 'nope'], 2, 'nope');
+  });
+
+  test('unknown options, missing values, and stray arguments', () => {
+    refused(['list', FILE, '--bogus'], 2, '--bogus');
+    refused(['format', FILE, '--order'], 2, '--order');
+    refused(['set', FILE, 'Alpha', '--due'], 2, 'needs a value');
+    refused(['set', FILE, 'Al', 'pha', '--due', '2026-01-02'], 2, 'pha');
+  });
+
+  test('a flag does not swallow the locator after it', () => {
+    expect(run(['close', FILE, '--cancel', 'Alpha'], io).code).toBe(0);
+    expect(io.files.get(FILE)).toContain('- [-] Alpha');
+  });
+
+  test('--help works after any command', () => {
+    expect(run(['set', '--help'], io)).toMatchObject({ code: 0 });
+  });
+});
+
+describe('repeating tasks ticked by hand', () => {
+  test('saving another task reports a series that ended or was left alone', () => {
+    io.files.set(
+      FILE,
+      '- [ ] Alpha\n- [x] Mow 🔁 daily 📅 2026-01-01 ✅ 2026-01-01\n- [x] Mass 🔁 every Sunday\n',
+    );
+    const r = run(['set', FILE, 'Alpha', '--text', 'Beta'], io);
+    expect(r.stderr).toContain('REPEAT_ENDED');
+    expect(r.stderr).toContain('UNREADABLE_REPEAT');
+  });
+});
+
+describe('migrate', () => {
+  const old = [
+    '- [ ] 🏁 Fly 📅 2026-03-10',
+    '- [ ] 🏁 Keep going 📅 2026-03-11',
+    '- [ ] Bin me 🏁 delete',
+    '- [ ] Keep me 🏁 keep 📅 2026-03-12',
+    'Prose with a 🏁 in it',
+    '',
+  ].join('\n');
+
+  test('previews without writing', () => {
+    io.files.set(FILE, old);
+    const r = run(['migrate', FILE], io);
+    expect(r.stdout).toContain('2 line(s) would change');
+    expect(io.files.get(FILE)).toBe(old);
+  });
+
+  test('--write converts milestones and nothing else', () => {
+    io.files.set(FILE, old);
+    run(['migrate', FILE, '--write'], io);
+    expect(io.files.get(FILE)).toBe(old.replace('🏁 Fly', '🚩 Fly').replace('🏁 Keep', '🚩 Keep'));
+    expect(run(['migrate', FILE], io).stdout).toContain('No old milestones');
   });
 });
