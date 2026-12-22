@@ -6,8 +6,6 @@ written notes, and always writes them back in one standard form, called **canon*
 
 This document defines the format. `@task-system/core` implements it.
 
-> **Status:** the code does not follow this version yet. Remove this note when it does.
-
 ---
 
 ## 1. Canon
@@ -63,7 +61,10 @@ tags: [work]
 | 3. Timeline | none | Nested list of open tasks and milestones. |
 | 4. Archive | `## Archive` | Closed tasks (done and cancelled). |
 
-The archive header is the exact string `## Archive` and must be the last region.
+The archive header is the exact string `## Archive` and must be the last region. The
+archive is ordered by `✅` date, then by text, with undated tasks last.
+
+One blank line separates the regions. There are none between tasks.
 
 ---
 
@@ -123,7 +124,8 @@ Milestones are always top-level and need a `📅` date. Close one once it has pa
 `validate` mentions those still open after their date.
 
 `🏁` is not a milestone marker. The Obsidian Tasks plugin uses it for its "on
-completion" field (`🏁 delete`), so it stays in the text.
+completion" field (`🏁 delete`), so it stays in the text. `tsk migrate` converts notes
+that used it for milestones.
 
 ### Repeating tasks
 
@@ -177,7 +179,8 @@ unknown line.
 ```
 
 **Unknown lines.** Any line that is not a task, such as prose or a stray header, is
-kept as written and holds its place in the list while tasks sort around it.
+kept as written and holds its place in the list while tasks sort around it. One
+indented under a task belongs to that task and moves with it.
 
 ---
 
@@ -204,9 +207,13 @@ and every start and due date moves forward by the rule, counted from the task's 
 dates. It takes the closed task's place before sorting, so undated tasks stuck to
 the old one stick to the new one.
 
+Subtasks already ticked off and archived come back too. Cancelled ones do not, and a
+repeating subtask is not copied twice.
+
 Other tools, including the Obsidian Tasks plugin, may already have created it. It
-counts as existing if the timeline has another open task with the same text and rule
-and a later date, or no date if the closed one had none.
+counts as existing if a task beside the closed one, under the same parent, has the
+same text and rule and a later date, whether or not it has been closed too. If the
+closed task had no date, an open undated one counts.
 
 The first matching row applies:
 
@@ -280,7 +287,7 @@ reason.
 | `UNREADABLE_REPEAT` | warning | A `🔁` rule is not one of the accepted forms. |
 | `REPEAT_ENDED` | warning | A repeating task was ticked elsewhere and has no next repeat. |
 | `UNSUPPORTED_LINE` | warning | A line is not a task and was left as written. |
-| `CHILD_OUTSIDE_PARENT` | warning | A subtask starts before its parent starts, or is due after its parent is due. |
+| `CHILD_OUTSIDE_PARENT` | warning | A subtask's dates fall outside its parent's dates. |
 | `DONE_NO_DATE` | info | A done task has no `✅` date. |
 | `COMPLETED_IN_TIMELINE` | info | A closed task has not been archived yet. |
 | `PASSED_MILESTONE` | info | A milestone is still open after its date. |
@@ -317,6 +324,7 @@ tsk <command> [file] [options]
   close <file> LOC [--done D | --cancel] [--seed N] [--json]
   reopen <file> LOC [--json]             move an archived task back to the timeline
   rm <file> LOC [--recursive] [--json]   remove a task or milestone
+  migrate <file> [--write]               convert old 🏁 milestones to 🚩
   serve <file> [--port N] [--format]     serve the web app backed by <file>
 ```
 
@@ -324,7 +332,8 @@ tsk <command> [file] [options]
   value (`--due ""`) clears the date in `set`. `close` uses today if `--done` is
   left out.
 - **Locators (`LOC`)** are `@N` (a line number), `#id`, or case-insensitive text. If
-  text matches more than one task, the command changes nothing and lists the matches.
+  text or an id matches more than one task, the command changes nothing and lists the
+  matches. `set` and `rm` look in the archive only if nothing in the timeline matches.
 - **Line numbers** start at 1 everywhere, including in JSON.
 - **Unknown options** are refused.
 - **`--status done`** includes cancelled tasks; `--status cancelled` shows only those.

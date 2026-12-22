@@ -10,7 +10,7 @@ structured model and back to canonical text, so a CLI, a GUI, and an AI agent
 can all read and write the same source of truth without fighting over it.
 
 ```
-- [ ] 🏁 Kickoff 📅 2026-03-02          <- event / milestone
+- [ ] 🚩 Kickoff 📅 2026-03-02          <- milestone
 - [ ] Research 🛫 2026-03-03 📅 2026-03-07
 - [ ] Draft proposal
 	- [ ] Outline                          <- nested subtask
@@ -24,30 +24,25 @@ can all read and write the same source of truth without fighting over it.
 
 ## Features
 
-- **Deterministic format** — `format()` is idempotent; events partition the
-  timeline and a task is clamped toward its own dates (minimal movement), undated
-  tasks ride with the dated task above them, equal dates keep authored order; no
-  wall-clock, injectable seeded RNG, so output is reproducible.
+- **Sorted by urgency** — open tasks run by due date, else start date, and a
+  parent counts as its most urgent open subtask. Undated tasks stick to the dated
+  task above them. Formatting moves whole tasks but never splits, renames, or
+  reschedules one, and formatting twice changes nothing more.
 - **Tolerant parsing** — hand-edited files (and Obsidian Tasks syntax) parse
-  without errors; unrecognized lines are preserved position-stable.
+  without errors; anything unreadable is kept as written and reported.
 - **Structured model** — frontmatter, title, a nested timeline, and an archive,
   with four date fields (`🛫` start, `📅` due, `✅` done, `➕` created).
-- **Exact archive round-trip** — `complete` / `cancel` / `unarchive` are inverse
-  operations that restore a task to its original parent. `format`
-  auto-archives any closed task still in the timeline (with reversible
-  bookkeeping), so a closed task you never explicitly archived lands in the
-  Archive canonically.
+- **Ticking equals closing** — ticking a box by hand and running `tsk close` do
+  the same thing: record the `✅` date, create the next repeat, and archive the
+  task. `tsk reopen` puts it back under its original parent.
 - **Cancelled tasks** — `- [-]` is a third, closed checkbox state. It archives
-  like a done task (`cancel` / `unarchive`), keeps its own marker, and carries
-  no completion date.
+  like a done task, keeps its own marker, and carries no completion date.
 - **Parent date hints** — when a parent has only a start or only a due,
   `validate` reports the date its open subtasks imply; `validate --hints` narrows
-  to those, and `format --order` previews the canonical file placed by them
-  (`--write --order` persists that preview).
-  Neither mode writes dates or the file, and `format` never adds them implicitly.
-- **Recurring tasks** — a `🔁 every week` style rule (no wall-clock); completing
-  one archives the finished occurrence and rolls the task forward to its next
-  date (daily/weekly/monthly/yearly and `N` days/weeks/months/years).
+  to those. The dates are never added for you.
+- **Repeating tasks** — a `🔁 every week` style rule. Closing one archives it and
+  creates the next, with its subtasks, unless the Obsidian Tasks plugin already
+  has (daily/weekly/monthly/yearly and `N` days/weeks/months/years).
 - **Two surfaces** — a `tsk` CLI and a React SPA that both talk to the same
   core library.
 
@@ -112,20 +107,20 @@ npm run cli -- close tasks.md "write spec" --done 2026-03-05
 tsk <command> [file] [options]
 
   init                                 print an empty canonical document
-  format <file> [--write [--order]|--check|--ast|--order] [--json]
-                                       canonicalize, verify, dump the AST, or
-                                       place by inferred dates (--write persists)
-  validate <file> [--hints] [--json]   report constraint issues (exit 1 on error)
+  format <file> [--write|--check|--ast] [--json]
+                                       preview, save, verify, or dump the AST
+  validate <file> [--hints] [--json]   report issues (exit 1 on error)
   list <file> [--status open|done|cancelled] [--json] list tasks
   add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
   set <file> LOC [--text T --start D --due D --created D] [--json]
-  close <file> LOC (--done D | --cancel) [--seed N] [--json]
+  close <file> LOC [--done D | --cancel] [--seed N] [--json]
   reopen <file> LOC [--json]           move an archived task back to the timeline
-  rm <file> LOC [--recursive] [--json] remove a task (or an event)
-  serve <file> [--port N]              serve the web app backed by <file> (Ctrl+C to stop)
+  rm <file> LOC [--recursive] [--json] remove a task or milestone
+  migrate <file> [--write]             convert old 🏁 milestones to 🚩
+  serve <file> [--port N] [--format]   serve the web app backed by <file> (Ctrl+C to stop)
 ```
 
-`LOC` is `@N` (1-based line, as `list` prints), `#id`, or case-insensitive text.
+`LOC` is `@N` (a line number, as `list` prints), `#id`, or case-insensitive text.
 
 Quick tour:
 
@@ -148,13 +143,10 @@ tsk validate tasks.md
 # review missing parent dates
 tsk validate tasks.md --hints
 
-# preview the canonical file placed by inferred dates, without writing
-tsk format tasks.md --order
+# mark done -> moves the task into the Archive section (done today)
+tsk close tasks.md "write spec"
 
-# same placement, written to disk (dates are still not added)
-tsk format tasks.md --write --order
-
-# mark done -> moves the task into the Archive section
+# the same, with an explicit completion date
 tsk close tasks.md "write spec" --done 2026-03-05
 
 # cancel -> archives it as [-], with no completion date
@@ -169,16 +161,16 @@ tsk format tasks.md --write
 
 Details:
 
-- **Locators** — one positional `LOC`: `@N` (1-based, as `list` prints), `#id`,
-  or text (case-insensitive substring). A leading `@` or `#` is reserved.
-- **Dates** — ISO `YYYY-MM-DD`. `close --done` requires an explicit date; the tool
-  never guesses "today". `close --cancel` takes no date.
+- **Locators** — one positional `LOC`: `@N` (as `list` prints), `#id`, or text
+  (case-insensitive substring). A leading `@` or `#` is reserved. If more than one
+  task matches, nothing changes and the matches are listed. In PowerShell, quote
+  `"@N"` and `"#id"`.
+- **Dates** — real `YYYY-MM-DD` dates only. `set --due ""` clears one. `close` uses
+  today unless `--done` says otherwise; `close --cancel` takes no date.
 - **Closed** — `list --status done` includes cancelled tasks (both are closed);
   `--status cancelled` narrows to cancelled only, and `--status open` excludes both.
 - **Parent dates** — `validate --hints` is read-only: it suggests a missing
-  start/due from open subtasks. `format --order` uses those dates only to choose
-  event sections and prints a canonical preview; add `--write` to persist that
-  preview. Plain `format` never adds them and never moves a task because of them.
+  start/due from open subtasks.
 - **Mutating commands write back atomically** and print the new canonical text.
   Add `--json` for a `{ text, issues }` envelope.
 - **Exit codes** — `0` success, `1` validation/soft failure, `2` usage error.
@@ -236,15 +228,13 @@ ids, and the CLI end-to-end.
 ## The format in one screen
 
 A document has four regions: optional `---` frontmatter, an optional `# ` title,
-a nested **timeline** (tasks and `🏁` events), and an optional trailing
+a nested **timeline** (tasks and `🚩` milestones), and an optional trailing
 `## Archive`. Checkbox states are `[ ]` open, `[x]` done, and `[-]` cancelled;
 done and cancelled are closed and live in the archive. Four date fields are
 recognized in emoji or `[field:: DATE]` form. Canonical nesting is one tab per
 level; space-indented input is accepted and converted.
-Events partition the timeline; each task is clamped toward the partition its own
-dates allow (so it only moves when its position breaks its dates). Undated tasks
-ride with the dated task above them, and a fully undated parent splits only when
-its children land in different partitions.
+Open tasks and milestones sort by date, undated tasks stick to the dated task above
+them, and a parent always stays in one piece.
 
 See [`docs/format.md`](docs/format.md) for the full specification.
 
