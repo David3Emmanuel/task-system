@@ -5,16 +5,16 @@
  * untouched and position-stable.
  *
  * Line model (see docs/format.md). After the `- [ ]` checkbox, the remainder is:
- *   - an optional 🏁 event marker,
+ *   - an optional 🚩 milestone marker (🏁 belongs to Obsidian Tasks),
  *   - recognized date fields (🛫 start, 📅 due, ✅ done, ➕ created) — emoji form
  *     canonical, ASCII/dataview form ([start:: DATE] etc.) also accepted,
  *   - tool props ([id::], [parent::], [section::]),
  *   - free description text, which may include unmodeled tokens (#tags, ⏫, 🔁)
  *     kept verbatim in their original relative order.
  * Recognized fields/props are extracted from anywhere on the line; a date field
- * requires the marker immediately followed by a valid ISO date, matching how the
- * Obsidian Tasks plugin itself reads a line. First occurrence of a repeated
- * field wins; later duplicates are dropped.
+ * requires the marker immediately followed by a real calendar date; anything else
+ * stays in the text. First occurrence of a repeated field wins; later duplicates
+ * are dropped.
  *
  * Nesting: leading whitespace (tab = 2 columns) determines depth via a stack;
  * a node attaches to the nearest strictly-shallower open task. The formatter
@@ -31,27 +31,21 @@
 
 import type { TaskDocument, TaskNode, TimelineNode, UnknownNode } from './model.js';
 import { ARCHIVE_HEADER, EMOJI } from './model.js';
+import { isRealDate } from './dates.js';
 
-const TASK_PREFIX = /^[\t ]*[-*+]\s+\[([ xX-])\]\s?/;
+export const TASK_PREFIX = /^[\t ]*[-*+]\s+\[([ xX-])\]\s?/;
 const INDENT_RE = /^[\t ]*/;
-const DATE_RE = /\d{4}-\d{2}-\d{2}/;
 
-interface FieldPattern {
-  field: 'start' | 'due' | 'done' | 'created';
-  re: RegExp;
-}
-
-/** Global regexes so we can find + remove fields anywhere on the line. */
-const FIELD_PATTERNS: FieldPattern[] = [
-  { field: 'start', re: /🛫\s*(\d{4}-\d{2}-\d{2})/g },
-  { field: 'due', re: /📅\s*(\d{4}-\d{2}-\d{2})/g },
-  { field: 'done', re: /✅\s*(\d{4}-\d{2}-\d{2})/g },
-  { field: 'created', re: /➕\s*(\d{4}-\d{2}-\d{2})/g },
-  { field: 'start', re: /\[start::\s*(\d{4}-\d{2}-\d{2})\]/g },
-  { field: 'due', re: /\[due::\s*(\d{4}-\d{2}-\d{2})\]/g },
-  { field: 'done', re: /\[done::\s*(\d{4}-\d{2}-\d{2})\]/g },
-  { field: 'created', re: /\[created::\s*(\d{4}-\d{2}-\d{2})\]/g },
-];
+/** Per field: the emoji form or the ASCII/dataview form, with its value. */
+const FIELD_PATTERNS: { field: keyof TaskNode['dates']; re: RegExp }[] = (
+  ['start', 'due', 'done', 'created'] as const
+).map((field) => {
+  const date = String.raw`(\d{4}-\d{2}-\d{2})`;
+  return {
+    field,
+    re: new RegExp(String.raw`${EMOJI[field]}\s*${date}|\[${field}::\s*${date}\]`, 'g'),
+  };
+});
 
 const PROP_PATTERNS: { key: 'id' | 'parent' | 'section'; re: RegExp }[] = [
   { key: 'id', re: /\[id::\s*([^\]]+)\]/g },
@@ -59,17 +53,17 @@ const PROP_PATTERNS: { key: 'id' | 'parent' | 'section'; re: RegExp }[] = [
   { key: 'section', re: /\[section::\s*([^\]]+)\]/g },
 ];
 
-/** Extract date fields (first wins), returning the dates and the residual text. */
+/** Extract real dates (first wins), returning them and the residual text. */
 function extractFields(content: string): { dates: TaskNode['dates']; rest: string } {
   const dates: TaskNode['dates'] = {};
   let rest = content;
   for (const { field, re } of FIELD_PATTERNS) {
-    re.lastIndex = 0;
-    const m = re.exec(rest);
-    if (m && DATE_RE.test(m[1]!)) {
-      if (!(field in dates)) dates[field] = m[1]!;
-      rest = rest.slice(0, m.index) + rest.slice(m.index + m[0].length);
-    }
+    rest = rest.replace(re, (whole: string, emoji?: string, ascii?: string) => {
+      const value = (emoji ?? ascii)!;
+      if (!isRealDate(value)) return whole;
+      dates[field] ??= value;
+      return '';
+    });
   }
   return { dates, rest };
 }
@@ -140,13 +134,13 @@ export function parse(text: string): TaskDocument {
   let inArchive = false;
 
   const rootPush = (n: TimelineNode): void => {
-    if (inArchive) (doc.archive ??= []).push(n as TaskNode);
+    if (inArchive) (doc.archive ??= []).push(n);
     else doc.timeline.push(n);
   };
   const attach = (n: TimelineNode, indent: number): void => {
     while (stack.length > 0 && stack[stack.length - 1]!.indent >= indent) stack.pop();
     const parent = stack[stack.length - 1];
-    if (parent) parent.node.children.push(n as TaskNode);
+    if (parent) parent.node.children.push(n);
     else rootPush(n);
   };
 
@@ -222,7 +216,7 @@ export function parse(text: string): TaskDocument {
   function rootPushUnknown(commentText: string): void {
     const un: UnknownNode = { kind: 'unknown', text: commentText };
     const parent = stack[stack.length - 1];
-    if (parent) parent.node.children.push(un as unknown as TaskNode);
+    if (parent) parent.node.children.push(un);
     else rootPush(un);
   }
 }

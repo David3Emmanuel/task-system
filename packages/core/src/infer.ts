@@ -14,7 +14,7 @@
  *  - a suggestion that would invert the parent's dates is suppressed.
  */
 
-import type { IsoDate, TaskDates, TaskDocument, TaskNode, TimelineNode } from './model.js';
+import type { IsoDate, TaskDocument, TaskNode } from './model.js';
 
 export interface ParentDateSuggestion {
   /** 0-based source line when parsed from a file. */
@@ -30,7 +30,7 @@ interface Span {
   max?: IsoDate;
 }
 
-/** Internal form: keeps the node so callers can build a placement map. */
+/** Internal form: keeps the node for its text and line. */
 interface NodeSuggestion {
   node: TaskNode;
   field: 'start' | 'due';
@@ -57,7 +57,7 @@ function visit(node: TaskNode, out: NodeSuggestion[]): Span {
   let descendantMin: IsoDate | undefined;
   let descendantMax: IsoDate | undefined;
 
-  for (const child of node.children as unknown as TimelineNode[]) {
+  for (const child of node.children) {
     if (child.kind !== 'task' || child.checked) continue;
     const span = visit(child, out);
     descendantMin = minIso(descendantMin, span.min);
@@ -106,17 +106,4 @@ export function suggestParentDates(doc: TaskDocument): ParentDateSuggestion[] {
     field: s.field,
     value: s.value,
   }));
-}
-
-/**
- * Effective dates keyed by the original node, used only for event-section
- * placement in `formatWithInferredOrder`. The returned dates are never
- * serialized; nodes without a suggestion are absent.
- */
-export function inferPlacementDates(doc: TaskDocument): Map<TaskNode, TaskDates> {
-  const map = new Map<TaskNode, TaskDates>();
-  for (const s of collectSuggestions(doc)) {
-    map.set(s.node, { ...s.node.dates, [s.field]: s.value });
-  }
-  return map;
 }

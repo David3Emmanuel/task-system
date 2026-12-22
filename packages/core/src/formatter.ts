@@ -1,47 +1,15 @@
 /**
- * Deterministic formatter: TaskDocument -> canonical Markdown text.
+ * Formatter: TaskDocument -> canonical Markdown (see docs/format.md).
  *
- * Guarantees:
- *  - Idempotent: format(format(x)) === format(x).
- *  - Confluent: canonical form depends only on content, not on input ordering
- *    of siblings/sections (a total-order tiebreak makes the sort unique).
- *  - Id-stable: never invents or strips [id::]/[parent::]/[section::].
- *  - No wall-clock: output is a pure function of the AST.
- *
- * Pipeline (timeline):
- *  1. Collect + sort top-level events by date.
- *  2. Compute section membership: undated/closed roots by original position,
- *     open dated roots by anchor date (start ?? due).
- *  3. Within each section, order: open-dated, then open-undated, then closed.
- *  4. Recurse into children with the same ordering.
- *  5. Emit sections interleaved with events, then the archive.
+ * It closes ticked tasks, orders the rest by urgency, and writes every line in
+ * the standard style. It may move a whole task but never splits, renames, or
+ * reschedules one. Today's date is passed in and only used to record a closing.
  */
 
-import type {
-  IsoDate,
-  TaskDates,
-  TaskDocument,
-  TaskNode,
-  TimelineNode,
-  UnknownNode,
-} from './model.js';
-import { ARCHIVE_HEADER, EMOJI } from './model.js';
-import {
-  anchorDate,
-  anchorKey,
-  assignPartitions,
-  cmpStr,
-  cmpText,
-  hasOwnDates,
-  sectionIndexByPosition,
-  sortWithAttached,
-  stableSort,
-} from './sections.js';
-import { nextDate } from './recurrence.js';
-import { archiveInTimeline } from './ops.js';
-import { inferPlacementDates } from './infer.js';
-
-const SENTINEL = '￿'; // sorts after any real date
+import type { IsoDate, TaskDocument, TaskNode, TimelineNode } from './model.js';
+import { ARCHIVE_HEADER, EMOJI, isTask } from './model.js';
+import { closeTicked } from './ops.js';
+import { orderByUrgency, sortAroundUnknown } from './order.js';
 
 /** Serialize a task node to its canonical line body (without indentation). */
 export function serializeLine(node: TaskNode): string {
@@ -59,229 +27,82 @@ export function serializeLine(node: TaskNode): string {
   return parts.join(' ');
 }
 
-/** Total-order sort key builder for a task, using the canonical line as final tiebreak. */
-type Kind = 'openDated' | 'openUndated' | 'completed';
-
-function nodeKind(node: TaskNode): Kind {
-  if (node.checked) return 'completed';
-  return anchorDate(node) ? 'openDated' : 'openUndated';
-}
-
-function compareSiblings(a: TaskNode, b: TaskNode): number {
-  // Events always sort before non-events on the same tier is handled by placement,
-  // but within children (no events) this is a no-op.
-  const ka = nodeKind(a);
-  const kb = nodeKind(b);
-  const tier: Record<Kind, number> = { openDated: 0, openUndated: 1, completed: 2 };
-  if (tier[ka] !== tier[kb]) return tier[ka] - tier[kb];
-
-  if (ka === 'openDated') {
-    const as = anchorDate(a)!;
-    const bs = anchorDate(b)!;
-    const ad = a.dates.due ?? as;
-    const bd = b.dates.due ?? bs;
-    return (
-      cmpStr(as, bs) ||
-      cmpStr(ad, bd) ||
-      cmpText(a.text, b.text) ||
-      cmpStr(serializeLine(a), serializeLine(b))
-    );
-  }
-  if (ka === 'openUndated') {
-    return cmpText(a.text, b.text) || cmpStr(serializeLine(a), serializeLine(b));
-  }
-  // completed (done or cancelled)
-  const ad = a.dates.done ?? SENTINEL;
-  const bd = b.dates.done ?? SENTINEL;
-  return cmpStr(ad, bd) || cmpText(a.text, b.text) || cmpStr(serializeLine(a), serializeLine(b));
-}
-
-interface Placement {
-  /** partition index -> ordered nodes */
-  partitions: TimelineNode[][];
-  events: TaskNode[];
-}
-
-/**
- * Place the timeline by events:
- *   - a dated task is clamped toward its current partition (minimal movement);
- *   - a dated parent forces its subtree into the parent's partition;
- *   - an undated task follows its children (or the dated sibling above it);
- *   - a fully undated parent whose children land in different partitions splits.
- */
-function placeTimeline(roots: TimelineNode[], datesOf?: (node: TaskNode) => TaskDates): Placement {
-  const { events, eventDates, part } = assignPartitions(roots, datesOf);
-  const n = eventDates.length;
-
-  function partitionsOf(node: TaskNode): Set<number> {
-    const set = new Set<number>([part.get(node)!]);
-    for (const child of node.children) {
-      for (const x of partitionsOf(child)) set.add(x);
-    }
-    return set;
-  }
-
-  function fragment(node: TaskNode, q: number): TaskNode {
-    const kids = node.children
-      .filter((child) => partitionsOf(child).has(q))
-      .map((child) => fragment(child, q));
-    return { ...node, children: sortWithAttached(kids, hasOwnDates, anchorKey) };
-  }
-
-  type Entry = { kind: 'task'; node: TaskNode } | { kind: 'unknown'; node: UnknownNode };
-  const entries: Entry[][] = Array.from({ length: n + 1 }, () => []);
-
-  for (const node of roots) {
-    if (node.kind === 'unknown') {
-      entries[sectionIndexByPosition(node, roots)]!.push({ kind: 'unknown', node });
-      continue;
-    }
-    if (node.isEvent) continue;
-    const ps = [...partitionsOf(node)].sort((a, b) => a - b);
-    ps.forEach((q, idx) => {
-      const frag = fragment(node, q);
-      if (ps.length > 1) {
-        frag.text = `${node.text} (part ${idx + 1})`;
-        if (!node.dates.start && !node.dates.due) {
-          frag.dates = {
-            start: q > 0 ? nextDate(eventDates[q - 1]!, { count: 1, unit: 'day' }) : undefined,
-            due: q < n ? nextDate(eventDates[q]!, { count: -1, unit: 'day' }) : undefined,
-          };
-        }
-      }
-      entries[q]!.push({ kind: 'task', node: frag });
-    });
-  }
-
-  // Sort tasks within each partition; unknown lines keep their relative spot.
-  const partitions: TimelineNode[][] = entries.map((items) => {
-    const unknowns: { at: number; node: UnknownNode }[] = [];
-    const tasks: TaskNode[] = [];
-    items.forEach((e, j) => {
-      if (e.kind === 'unknown') unknowns.push({ at: j, node: e.node });
-      else tasks.push(e.node);
-    });
-    const sorted = sortWithAttached(tasks, hasOwnDates, anchorKey);
-    const out: TimelineNode[] = [];
-    let t = 0;
-    for (let j = 0; j < items.length; j++) {
-      const u = unknowns.find((x) => x.at === j);
-      out.push(u ? u.node : sorted[t++]!);
-    }
-    return out;
-  });
-
-  return { partitions, events };
-}
-
 function renderNode(node: TimelineNode, depth: number, out: string[]): void {
-  const indent = '\t'.repeat(depth);
-  if (node.kind === 'unknown') {
+  if (!isTask(node)) {
     out.push(node.text);
     return;
   }
-  for (const c of node.comments) out.push(`${indent}${c}`);
+  const indent = '\t'.repeat(depth);
+  for (const comment of node.comments) out.push(`${indent}${comment}`);
   out.push(`${indent}${serializeLine(node)}`);
   for (const child of node.children) renderNode(child, depth + 1, out);
 }
 
-/** Order archive roots and re-nest [parent::] children under matching parents. */
-function orderArchive(roots: TaskNode[]): TaskNode[] {
+/**
+ * Order archive roots by completion date, then text, with undated ones last. A
+ * root whose `[parent::]` is another archived root moves back under it.
+ */
+function orderArchive(roots: readonly TimelineNode[]): TimelineNode[] {
   const byId = new Map<string, TaskNode>();
-  for (const r of roots) if (r.props.id) byId.set(r.props.id, r);
-
-  // Re-nest: a root with [parent:: id] pointing at another archived root moves
-  // under it (drop the now-redundant parent prop).
-  const topLevel: TaskNode[] = [];
-  const consumed = new Set<TaskNode>();
-  for (const r of roots) {
-    const pid = r.props.parent;
-    if (pid && byId.has(pid) && byId.get(pid) !== r) {
-      const parent = byId.get(pid)!;
-      const child: TaskNode = { ...r, props: { ...r.props } };
-      delete child.props.parent;
-      parent.children = [...parent.children, child];
-      consumed.add(r);
-    }
+  for (const root of roots) {
+    if (isTask(root) && root.props.id) byId.set(root.props.id, root);
   }
-  for (const r of roots) if (!consumed.has(r)) topLevel.push(r);
 
-  const sortRec = (n: TaskNode): TaskNode => ({
-    ...n,
-    children: stableSort(n.children, compareSiblings).map(sortRec),
+  const adopted = new Map<TaskNode, TaskNode[]>();
+  const topLevel = roots.filter((root) => {
+    if (!isTask(root) || !root.props.parent) return true;
+    const parent = byId.get(root.props.parent);
+    if (!parent || parent === root) return true;
+    adopted.set(parent, [...(adopted.get(parent) ?? []), root]);
+    return false;
   });
-  return stableSort(topLevel, compareSiblings).map(sortRec);
+
+  const withAdopted = (node: TaskNode): TaskNode => ({
+    ...node,
+    children: [
+      ...node.children,
+      ...(adopted.get(node) ?? []).map((child) => {
+        const { parent: _parent, ...props } = child.props;
+        return { ...withAdopted(child), props };
+      }),
+    ],
+  });
+
+  const compare = (a: TaskNode, b: TaskNode): number => {
+    const byDone = cmp(a.dates.done ?? '9999-99-99', b.dates.done ?? '9999-99-99');
+    return byDone || cmp(a.text.toLowerCase(), b.text.toLowerCase());
+  };
+  return sortAroundUnknown(topLevel, (tasks) => tasks.sort(compare).map(withAdopted));
 }
 
-/** Render an already-canonicalized document (closed tasks already archived). */
-function renderDocument(d: TaskDocument, datesOf?: (node: TaskNode) => TaskDates): string {
-  const out: string[] = [];
-
-  if (d.frontmatter !== null) {
-    out.push('---');
-    if (d.frontmatter !== '') out.push(...d.frontmatter.split('\n'));
-    out.push('---');
-  }
-  if (d.title !== null) {
-    if (out.length > 0) out.push('');
-    out.push(`# ${d.title}`);
-  }
-
-  const { partitions, events } = placeTimeline(d.timeline, datesOf);
-  const hasContent = partitions.some((p) => p.length > 0) || events.length > 0;
-  if (hasContent && out.length > 0) out.push('');
-
-  const blockStart = () => {
-    if (out.length > 0 && out[out.length - 1] !== '') out.push('');
-  };
-
-  for (let p = 0; p < partitions.length; p++) {
-    const nodes = partitions[p]!;
-    for (const node of nodes) renderNode(node, 0, out);
-    if (p < events.length) {
-      if (nodes.length > 0) out.push('');
-      renderNode(events[p]!, 0, out);
-      if (p + 1 < partitions.length) out.push('');
-    }
-  }
-
-  if (d.archive !== null) {
-    blockStart();
-    out.push(ARCHIVE_HEADER);
-    out.push('');
-    const ordered = orderArchive(d.archive);
-    for (const node of ordered) renderNode(node, 0, out);
-  }
-
-  // Trim trailing blanks, ensure single final newline.
-  while (out.length > 0 && out[out.length - 1] === '') out.pop();
-  return out.length === 0 ? '' : out.join('\n') + '\n';
+function cmp(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 export interface FormatOptions {
-  /**
-   * Use inferred parent dates **only** for event-section placement. The dates
-   * are never serialized and sibling ordering keeps using written dates, so the
-   * result is still a fixed point of `format` (`format(parse(output)) === output`).
-   */
-  inferOrder?: boolean;
+  /** Recorded as the `✅` date of a ticked task that has none. */
+  today: IsoDate;
 }
 
-export function format(doc: TaskDocument, opts: FormatOptions = {}): string {
-  // Closed tasks (done or cancelled) still in the timeline are canonicalized
-  // into the archive (with reversible parent/section bookkeeping), then placed
-  // as usual.
-  const base = archiveInTimeline(doc);
-  if (!opts.inferOrder) return renderDocument(base);
+export function format(doc: TaskDocument, { today }: FormatOptions): string {
+  const { frontmatter, title, timeline, archive } = closeTicked(doc, { today });
+  const regions: string[][] = [];
 
-  const placement = inferPlacementDates(base);
-  if (placement.size === 0) return renderDocument(base);
-  return renderDocument(base, (node) => placement.get(node) ?? node.dates);
+  if (frontmatter !== null) {
+    regions.push(['---', ...(frontmatter === '' ? [] : frontmatter.split('\n')), '---']);
+  }
+  if (title !== null) regions.push([`# ${title}`]);
+  if (timeline.length > 0) {
+    const lines: string[] = [];
+    for (const node of orderByUrgency(timeline)) renderNode(node, 0, lines);
+    regions.push(lines);
+  }
+  if (archive !== null) {
+    regions.push([ARCHIVE_HEADER]);
+    const lines: string[] = [];
+    for (const node of orderArchive(archive)) renderNode(node, 0, lines);
+    if (lines.length > 0) regions.push(lines);
+  }
+
+  return regions.length === 0 ? '' : regions.map((lines) => lines.join('\n')).join('\n\n') + '\n';
 }
-
-/** Preview: canonical text with event sections chosen by inferred parent dates. */
-export function formatWithInferredOrder(doc: TaskDocument): string {
-  return format(doc, { inferOrder: true });
-}
-
-export type { IsoDate };

@@ -1,7 +1,6 @@
 import { expect, test, describe } from 'vitest';
-import { parse, format, validate } from '../src/index.js';
-
-const rt = (s: string) => format(parse(s));
+import { parse, validate } from '../src/index.js';
+import { format, rt } from './helpers.js';
 
 describe('canonical field order and spacing', () => {
   test('reorders fields to text, start, due, done, created, props', () => {
@@ -44,83 +43,97 @@ describe('ordering: undated tasks ride with the dated task above them', () => {
   });
 });
 
-describe('event placement (minimal movement, clamp toward own dates)', () => {
-  test('a due date before the first event pulls the task in front of it', () => {
+describe('ordering by urgency', () => {
+  test('the due date counts before the start date', () => {
+    const src =
+      '- [ ] Long haul 🛫 2026-01-02 📅 2026-12-31\n- [ ] Next week 🛫 2026-01-05 📅 2026-01-09\n';
+    expect(rt(src).split('\n')[0]).toContain('Next week');
+  });
+
+  test('the start date counts when there is no due date', () => {
+    expect(rt('- [ ] B 📅 2026-02-02\n- [ ] A 🛫 2026-02-01\n').split('\n')[0]).toContain('A');
+  });
+
+  test('a parent counts as its most urgent open subtask, even with its own due date', () => {
     const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
-      '- [ ] Due Jan 📅 2026-01-15',
-      '- [ ] 🏁 E2 📅 2026-09-01',
+      '- [ ] Other 📅 2026-03-05',
+      '- [ ] Parent 📅 2026-04-01',
+      '\t- [ ] Deep',
+      '\t\t- [ ] Urgent 📅 2026-03-01',
     ].join('\n');
-    expect(rt(src)).toBe(
-      [
-        '- [ ] Due Jan 📅 2026-01-15',
-        '',
-        '- [ ] 🏁 E1 📅 2026-03-01',
-        '',
-        '- [ ] 🏁 E2 📅 2026-09-01',
-        '',
-      ].join('\n'),
+    expect(rt(src).split('\n')[0]).toContain('Parent');
+  });
+
+  test('subtasks are ordered by the same rules', () => {
+    expect(rt('- [ ] P\n\t- [ ] Late 📅 2026-02-02\n\t- [ ] Early 📅 2026-02-01\n')).toBe(
+      '- [ ] P\n\t- [ ] Early 📅 2026-02-01\n\t- [ ] Late 📅 2026-02-02\n',
     );
   });
 
-  test('a start date after an event pushes the task behind it', () => {
-    const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
-      '- [ ] Start Jun 🛫 2026-06-15',
-      '- [ ] 🏁 E2 📅 2026-09-01',
-    ].join('\n');
-    const out = rt(src);
-    expect(out.indexOf('Start Jun')).toBeGreaterThan(out.indexOf('🏁 E1'));
-    expect(out.indexOf('Start Jun')).toBeLessThan(out.indexOf('🏁 E2'));
-  });
-
-  test('a task already on the legal side does not move (due after the last event)', () => {
-    const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
-      '- [ ] Due Dec 📅 2026-12-15',
-      '- [ ] 🏁 E2 📅 2026-09-01',
-    ].join('\n');
-    const out = rt(src);
-    expect(out.indexOf('Due Dec')).toBeGreaterThan(out.indexOf('🏁 E1'));
-    expect(out.indexOf('Due Dec')).toBeLessThan(out.indexOf('🏁 E2'));
+  test('equal dates keep their written order', () => {
+    const src = '- [ ] Zed 📅 2026-02-01\n- [ ] Abe 📅 2026-02-01\n';
+    expect(rt(src)).toBe(src);
   });
 });
 
-describe('undated parents split at events; dated parents never split', () => {
-  test('an undated parent whose children span an event splits', () => {
+describe('milestones', () => {
+  test('sort by date, after tasks due the same day', () => {
     const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
-      '- [ ] P',
-      '  - [ ] A 📅 2026-02-01',
-      '  - [ ] B 📅 2026-06-01',
-      '- [ ] 🏁 E2 📅 2026-09-01',
+      '- [ ] 🚩 Fly 📅 2026-03-10',
+      '- [ ] Thanks 📅 2026-03-20',
+      '- [ ] Pack 📅 2026-03-10',
     ].join('\n');
     expect(rt(src)).toBe(
-      [
-        '- [ ] P (part 1) 📅 2026-02-28',
-        '\t- [ ] A 📅 2026-02-01',
-        '',
-        '- [ ] 🏁 E1 📅 2026-03-01',
-        '',
-        '- [ ] P (part 2) 🛫 2026-03-02 📅 2026-08-31',
-        '\t- [ ] B 📅 2026-06-01',
-        '',
-        '- [ ] 🏁 E2 📅 2026-09-01',
-        '',
-      ].join('\n'),
+      '- [ ] Pack 📅 2026-03-10\n- [ ] 🚩 Fly 📅 2026-03-10\n- [ ] Thanks 📅 2026-03-20\n',
     );
   });
 
-  test('a dated parent keeps its children even when a child disagrees', () => {
-    const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
-      '- [ ] Dated parent 📅 2026-06-01',
-      '  - [ ] Late child 📅 2026-12-01',
-      '- [ ] 🏁 E2 📅 2026-09-01',
-    ].join('\n');
-    const out = rt(src);
-    expect(out).not.toContain('(part');
-    expect(out.indexOf('Late child')).toBeLessThan(out.indexOf('🏁 E2'));
+  test('a parent spanning one stays whole and gains no dates', () => {
+    const src =
+      [
+        '- [ ] Trip',
+        '\t- [ ] Book 📅 2026-03-01',
+        '\t- [ ] Unpack 🛫 2026-03-20',
+        '- [ ] 🚩 Fly 📅 2026-03-10',
+      ].join('\n') + '\n';
+    expect(rt(src)).toBe(src);
+
+    // Once Book is closed, Trip counts as Unpack and moves below Fly.
+    const out = rt(src.replace('[ ] Book', '[x] Book'));
+    expect(out.indexOf('Fly')).toBeLessThan(out.indexOf('Trip'));
+  });
+
+  test('an undated task sticks to the milestone above it', () => {
+    const src = '- [ ] 🚩 Fly 📅 2026-03-10\n- [ ] Souvenirs\n- [ ] Pack 📅 2026-03-01\n';
+    expect(rt(src)).toBe('- [ ] Pack 📅 2026-03-01\n- [ ] 🚩 Fly 📅 2026-03-10\n- [ ] Souvenirs\n');
+  });
+});
+
+describe('unknown lines', () => {
+  test('a note indented under a task travels with it', () => {
+    const src = '- [ ] Late 📅 2026-02-02\n\ta note\n- [ ] Early 📅 2026-02-01\n';
+    expect(rt(src)).toBe('- [ ] Early 📅 2026-02-01\n- [ ] Late 📅 2026-02-02\n\ta note\n');
+  });
+
+  test('a top-level line holds its place while tasks sort around it', () => {
+    const src = '- [ ] Late 📅 2026-02-02\nprose\n- [ ] Early 📅 2026-02-01\n';
+    expect(rt(src)).toBe('- [ ] Early 📅 2026-02-01\nprose\n- [ ] Late 📅 2026-02-02\n');
+  });
+});
+
+describe('closing on format', () => {
+  test('a ticked task gets the date it was processed, once', () => {
+    const once = rt('- [x] Done\n', '2026-01-05');
+    expect(once).toContain('- [x] Done ✅ 2026-01-05');
+    expect(rt(once, '2026-01-09')).toBe(once);
+  });
+
+  test('an archived subtask moves back under its archived parent', () => {
+    const src =
+      '## Archive\n\n- [x] C ✅ 2026-01-01 [parent:: p1]\n- [x] P ✅ 2026-01-02 [id:: p1]\n';
+    expect(rt(src)).toBe(
+      '## Archive\n\n- [x] P ✅ 2026-01-02 [id:: p1]\n\t- [x] C ✅ 2026-01-01\n',
+    );
   });
 });
 
@@ -148,7 +161,7 @@ describe('cancelled tasks', () => {
 describe('idempotence', () => {
   const samples = [
     '- [ ] A 📅 2026-08-10\n- [ ] B 🛫 2026-08-02\n',
-    '# Title\n\n- [ ] 🏁 M1 📅 2026-08-10\n- [ ] After 🛫 2026-08-11 📅 2026-08-12\n',
+    '# Title\n\n- [ ] 🚩 M1 📅 2026-08-10\n- [ ] After 🛫 2026-08-11 📅 2026-08-12\n',
     '- [ ] Parent\n  - [ ] Child 2\n  - [ ] Child 1\n',
     '---\ntags: [x]\n---\n# T\n\n- [ ] A\n\n## Archive\n\n- [x] Old ✅ 2026-07-01\n',
     '- [-] Dropped 📅 2026-08-10\n- [ ] A\n',
@@ -162,52 +175,42 @@ describe('idempotence', () => {
   }
 });
 
-describe('confluence: canonical form is independent of input order', () => {
-  test('sibling order does not matter', () => {
-    const a = rt('- [ ] Beta 📅 2026-08-05\n- [ ] Alpha 📅 2026-08-03\n');
-    const b = rt('- [ ] Alpha 📅 2026-08-03\n- [ ] Beta 📅 2026-08-05\n');
-    expect(a).toBe(b);
-  });
+describe('formatting only moves tasks', () => {
+  // Small deterministic generator, so a failure is reproducible.
+  const random = (seed: number) => () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const make = (seed: number): string => {
+    const next = random(seed);
+    const pick = <T>(xs: T[]): T => xs[Math.floor(next() * xs.length)]!;
+    const lines: string[] = [];
+    let depth = 0;
+    for (let i = 0; i < 12; i++) {
+      depth = Math.min(Math.floor(next() * 3), depth + 1);
+      const day = () => `2026-01-${String(1 + Math.floor(next() * 28)).padStart(2, '0')}`;
+      const flag = depth === 0 && next() < 0.15;
+      const date = flag ? ` 📅 ${day()}` : pick(['', '', ` 📅 ${day()}`, ` 🛫 ${day()}`]);
+      const text = next() < 0.1 ? `note ${i}` : `- [ ] ${flag ? '🚩 ' : ''}T${i}${date}`;
+      lines.push('\t'.repeat(depth) + text);
+    }
+    return lines.join('\n') + '\n';
+  };
 
-  test('event order does not matter', () => {
-    const a = rt('- [ ] 🏁 Later 📅 2026-09-01\n- [ ] 🏁 Earlier 📅 2026-08-01\n');
-    const b = rt('- [ ] 🏁 Earlier 📅 2026-08-01\n- [ ] 🏁 Later 📅 2026-09-01\n');
-    expect(a).toBe(b);
-    expect(a.indexOf('Earlier')).toBeLessThan(a.indexOf('Later'));
-  });
-});
-
-describe('section placement', () => {
-  test('a task lands in the section its dates select', () => {
-    const src = [
-      '- [ ] 🏁 Sprint 1 📅 2026-08-10',
-      '- [ ] 🏁 Sprint 2 📅 2026-08-20',
-      '- [ ] Do later 🛫 2026-08-15 📅 2026-08-18',
-      '- [ ] Do first 📅 2026-08-05',
-    ].join('\n');
-    const out = format(parse(src));
-    const lines = out
-      .trim()
-      .split('\n')
-      .filter((l) => l.trim() !== '');
-    // Expect: Do first, Sprint 1, Do later, Sprint 2
-    expect(lines[0]).toContain('Do first');
-    expect(lines[1]).toContain('Sprint 1');
-    expect(lines[2]).toContain('Do later');
-    expect(lines[3]).toContain('Sprint 2');
-  });
-
-  test('boundary date binds a task to the section after the event', () => {
-    const src = ['- [ ] 🏁 M 📅 2026-08-10', '- [ ] On the day 🛫 2026-08-10 📅 2026-08-10'].join(
-      '\n',
-    );
-    const out = format(parse(src));
-    const lines = out
-      .trim()
-      .split('\n')
-      .filter((l) => l.trim() !== '');
-    expect(lines[0]).toContain('M');
-    expect(lines[1]).toContain('On the day');
+  test('for 300 generated notes: same lines, stable, and unaffected by the date', () => {
+    for (let seed = 1; seed <= 300; seed++) {
+      const src = make(seed);
+      const once = rt(src);
+      const bare = (s: string) =>
+        s
+          .trim()
+          .split('\n')
+          .map((l) => l.trim())
+          .sort();
+      expect(bare(once), src).toEqual(bare(src));
+      expect(rt(once), src).toBe(once);
+      expect(rt(src, '2030-01-01'), src).toBe(once);
+    }
   });
 });
 
@@ -218,14 +221,14 @@ describe('validation', () => {
   });
 
   test('clean document has no errors', () => {
-    const src = ['- [ ] 🏁 M 📅 2026-08-10', '- [ ] Fine 📅 2026-08-05'].join('\n');
+    const src = ['- [ ] 🚩 M 📅 2026-08-10', '- [ ] Fine 📅 2026-08-05'].join('\n');
     const issues = validate(parse(src));
     expect(issues.filter((i) => i.severity === 'error')).toEqual([]);
   });
 
   test('formatter output validates clean for a valid input', () => {
     const src = [
-      '- [ ] 🏁 M 📅 2026-08-10',
+      '- [ ] 🚩 M 📅 2026-08-10',
       '- [ ] Fine 📅 2026-08-05',
       '- [ ] Later 🛫 2026-08-12',
     ].join('\n');

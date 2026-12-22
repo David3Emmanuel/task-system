@@ -2,20 +2,18 @@
  * Task operations: pure AST -> AST transforms.
  *
  * Every function takes a TaskDocument and returns a new one; inputs are never
- * mutated (structural sharing where safe, deep copies where a node moves). The
- * formatter owns ordering/placement, so these operations only concern
- * themselves with *structure*: where a node lives (timeline vs archive, and
- * under which parent), its fields, and the minimal id/parent/section
- * bookkeeping that makes `complete` and `unarchive` exact inverses.
+ * mutated. The formatter owns ordering, so these only concern themselves with
+ * structure: where a node lives (timeline or archive, and under which parent),
+ * its fields, and the bookkeeping that lets `unarchive` undo a closing.
  *
- * Determinism: no wall-clock. `complete` requires an explicit done date so
- * tests are reproducible; callers that want "today" pass it in.
+ * No wall-clock: callers pass in any date that gets recorded.
  */
 
 import type { IsoDate, TaskDocument, TaskNode, TimelineNode } from './model.js';
-import { makeTask, walkAll } from './model.js';
+import { isTask, makeTask, walkAll } from './model.js';
+import { isRealDate } from './dates.js';
 import { mintId, seededRng, type Rng } from './ids.js';
-import { nextDate, parseRecurrence, type Recurrence } from './recurrence.js';
+import { hasRecurrence, nextDate, planRepeat, type Recurrence } from './recurrence.js';
 
 /* -------------------------------------------------------------------------- */
 /* Locators                                                                    */
@@ -43,28 +41,41 @@ function matchesLocator(node: TaskNode, loc: Locator): boolean {
   return node.text.toLowerCase().includes(loc.match.toLowerCase());
 }
 
-/**
- * Find the first node matching `loc`, tracking the real container array so the
- * caller can splice it. Depth-first, top-level roots before their descendants.
- */
+/** Every node matching `loc`, with the real container array so it can be spliced. */
+function locateAll(
+  siblings: TimelineNode[],
+  loc: Locator,
+  region: 'timeline' | 'archive',
+  parent: TaskNode | null = null,
+): Located[] {
+  return siblings.flatMap((node, index) => {
+    if (!isTask(node)) return [];
+    const inside = locateAll(node.children, loc, region, node);
+    return matchesLocator(node, loc)
+      ? [{ node, siblings, index, parent, region }, ...inside]
+      : inside;
+  });
+}
+
+/** The one node matching `loc`, or null. Several matches are an error, never a guess. */
 function locate(
   roots: TimelineNode[],
   loc: Locator,
   region: 'timeline' | 'archive',
 ): Located | null {
-  const search = (siblings: TimelineNode[], parent: TaskNode | null): Located | null => {
-    for (let i = 0; i < siblings.length; i++) {
-      const node = siblings[i]!;
-      if (node.kind !== 'task') continue;
-      if (matchesLocator(node, loc)) {
-        return { node, siblings, index: i, parent, region };
-      }
-      const inChild = search(node.children, node);
-      if (inChild) return inChild;
-    }
-    return null;
-  };
-  return search(roots, null);
+  const found = locateAll(roots, loc, region);
+  if (found.length > 1) {
+    const wanted = 'match' in loc ? `"${loc.match}"` : 'id' in loc ? `#${loc.id}` : 'That line';
+    const list = found.map(({ node }) => {
+      const line = node.sourceLine === undefined ? '' : `@${node.sourceLine + 1}\t`;
+      return `  ${line}${node.text}`;
+    });
+    throw new OpError(
+      'AMBIGUOUS',
+      `${wanted} matches ${found.length} tasks. Nothing was changed. Pick one:\n${list.join('\n')}`,
+    );
+  }
+  return found[0] ?? null;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -77,7 +88,7 @@ function cloneTask(node: TaskNode): TaskNode {
     dates: { ...node.dates },
     props: { ...node.props },
     comments: [...node.comments],
-    children: node.children.map(cloneTask),
+    children: cloneTimeline(node.children),
   };
 }
 
@@ -90,7 +101,7 @@ function cloneDoc(doc: TaskDocument): TaskDocument {
     frontmatter: doc.frontmatter,
     title: doc.title,
     timeline: cloneTimeline(doc.timeline),
-    archive: doc.archive ? doc.archive.map(cloneTask) : null,
+    archive: doc.archive ? cloneTimeline(doc.archive) : null,
   };
 }
 
@@ -149,6 +160,7 @@ export interface AddOptions {
  * formatter's job, so we simply append). With `parent` it nests under the match.
  */
 export function add(doc: TaskDocument, opts: AddOptions): TaskDocument {
+  requireRealDates(opts);
   const next = cloneDoc(doc);
   const task = makeTask(opts.text, {
     isEvent: opts.isEvent ?? false,
@@ -182,6 +194,7 @@ export interface SetOptions {
 
 /** Update fields on a located task. A `null` field value clears it. */
 export function set(doc: TaskDocument, loc: Locator, opts: SetOptions): TaskDocument {
+  requireRealDates(opts);
   const next = cloneDoc(doc);
   const found =
     locate(next.timeline, loc, 'timeline') ??
@@ -194,6 +207,18 @@ export function set(doc: TaskDocument, loc: Locator, opts: SetOptions): TaskDocu
   applyDate(t.dates, 'due', opts.due);
   applyDate(t.dates, 'created', opts.created);
   return next;
+}
+
+/** Refuse to write a date that does not exist. */
+function requireRealDates(
+  dates: Partial<Record<'start' | 'due' | 'created' | 'done', IsoDate | null>>,
+): void {
+  for (const key of ['start', 'due', 'created', 'done'] as const) {
+    const value = dates[key];
+    if (value != null && !isRealDate(value)) {
+      throw new OpError('INVALID_DATE', `"${value}" is not a real YYYY-MM-DD date (${key}).`);
+    }
+  }
 }
 
 function applyDate(
@@ -236,105 +261,151 @@ export function rm(
 /* -------------------------------------------------------------------------- */
 
 export interface CompleteOptions {
+  /** Recorded as the `✅` date if the task has none. */
   done: IsoDate;
+  /** Record `done` even over an existing `✅` date. */
+  replaceDone?: boolean;
   /** Injectable RNG for deterministic id minting. */
   rng?: Rng;
 }
-
-/**
- * Complete a task: mark it done and move its subtree to the archive.
- *
- * - The located node's `[x]` is set and `✅ done` stamped. Its still-open
- *   descendants travel with it (they stay `[ ]`).
- * - If the node was a *nested* task whose parent stays in the timeline, the
- *   archived root records `[parent:: <id>]` (parent gets an id if it lacked
- *   one) so `unarchive` can re-nest it.
- * - If the node was an *undated* timeline root, it records
- *   `[section:: <marker>]` capturing which section it occupied, so unarchive
- *   restores it to the same position.
- */
-type CloseKind = 'complete' | 'cancel';
-
-/**
- * Shared body of `complete` and `cancel`: detach the located subtree, apply the
- * state change, and archive it. Completion stamps `✅ done` and rolls a recurring
- * task forward; cancellation clears any `✅` and ends the series.
- */
-function closeTask(
-  doc: TaskDocument,
-  loc: Locator,
-  kind: CloseKind,
-  opts: { done?: IsoDate; rng?: Rng } = {},
-): TaskDocument {
-  const next = cloneDoc(doc);
-  const rng = opts.rng ?? seededRng(1);
-  const taken = takenIds(next);
-
-  const found = locate(next.timeline, loc, 'timeline');
-  if (!found) throw new OpError('NOT_FOUND', 'Task not found in the timeline.');
-
-  const node = found.node;
-  if (kind === 'complete') {
-    // A recurring task rolls forward: archive this occurrence and insert the
-    // next open one where this one was in the timeline.
-    const rule = parseRecurrence(node.text);
-    if (rule) found.siblings.splice(found.index, 1, makeRecurringNext(node, rule));
-    else found.siblings.splice(found.index, 1);
-
-    node.checked = true;
-    node.cancelled = false;
-    node.dates.done = opts.done!;
-  } else {
-    // Cancel does not roll a recurring task forward: cancellation ends the series.
-    found.siblings.splice(found.index, 1);
-    node.checked = true;
-    node.cancelled = true;
-    delete node.dates.done;
-  }
-
-  archiveNode(next, node, found.parent, taken, rng);
-  return next;
-}
-
-export function complete(doc: TaskDocument, loc: Locator, opts: CompleteOptions): TaskDocument {
-  return closeTask(doc, loc, 'complete', { done: opts.done, rng: opts.rng });
-}
-
-/** Build the next open occurrence of a recurring task (dates advanced by the rule). */
-function makeRecurringNext(node: TaskNode, rule: Recurrence): TaskNode {
-  const dates: TaskNode['dates'] = {};
-  if (node.dates.start) dates.start = nextDate(node.dates.start, rule);
-  if (node.dates.due) dates.due = nextDate(node.dates.due, rule);
-  return makeTask(node.text, {
-    isEvent: node.isEvent,
-    dates,
-    comments: [...node.comments],
-  });
-}
-
-/* -------------------------------------------------------------------------- */
-/* cancel                                                                      */
-/* -------------------------------------------------------------------------- */
 
 export interface CancelOptions {
   /** Injectable RNG for deterministic id minting. */
   rng?: Rng;
 }
 
-/**
- * Cancel a task: mark it `[-]` and move its subtree to the archive.
- *
- * Cancellation is a closed state like completion, but it is not completion:
- * no `✅` date is stamped (and an existing one is cleared). A recurring task is
- * archived as cancelled without rolling a new occurrence forward. The same
- * `[parent::]` bookkeeping as `complete` lets `unarchive` restore it.
- */
+/** Complete a task: record its `✅` date, create its next repeat, and archive it. */
+export function complete(doc: TaskDocument, loc: Locator, opts: CompleteOptions): TaskDocument {
+  requireRealDates(opts);
+  const next = cloneDoc(doc);
+  const { node, siblings, parent } = locateOpen(next, loc);
+  const rng = opts.rng ?? seededRng(1);
+  if (opts.replaceDone) delete node.dates.done;
+  // A task that was cancelled is being completed after all.
+  node.cancelled = false;
+  if (!closeAsDone(next, node, siblings, parent, opts.done, rng)) {
+    throw new OpError(
+      'UNREADABLE_REPEAT',
+      `The repeat rule in "${node.text}" is not one tsk can read, so it cannot create the next one. ` +
+        'Change the rule, or cancel the task to end the series.',
+    );
+  }
+  return next;
+}
+
+/** Cancel a task: mark it `[-]` and archive it. This ends a repeating series. */
 export function cancel(doc: TaskDocument, loc: Locator, opts: CancelOptions = {}): TaskDocument {
-  return closeTask(doc, loc, 'cancel', { rng: opts.rng });
+  const next = cloneDoc(doc);
+  const { node, siblings, parent } = locateOpen(next, loc);
+  closeAsCancelled(next, node, siblings, parent, opts.rng ?? seededRng(1));
+  return next;
 }
 
 /**
- * Unarchive a task: invert `complete` (or `cancel`). Clears `[x]`/`[-]` and
+ * Close every task ticked by hand in the timeline, exactly as `complete` and
+ * `cancel` would. `format` runs this first. A ticked task whose repeat rule is
+ * unreadable is left where it is. Subtasks of a closed task travel with it.
+ */
+export function closeTicked(
+  doc: TaskDocument,
+  { today, rng = seededRng(1) }: { today: IsoDate; rng?: Rng },
+): TaskDocument {
+  const next = cloneDoc(doc);
+  // Collect before mutating, so newly created repeats are not visited.
+  const ticked: { node: TaskNode; siblings: TimelineNode[]; parent: TaskNode | null }[] = [];
+  const collect = (siblings: TimelineNode[], parent: TaskNode | null): void => {
+    for (const node of siblings) {
+      if (!isTask(node)) continue;
+      if (node.checked) ticked.push({ node, siblings, parent });
+      else collect(node.children, node);
+    }
+  };
+  collect(next.timeline, null);
+  for (const { node, siblings, parent } of ticked) {
+    if (node.cancelled) closeAsCancelled(next, node, siblings, parent, rng);
+    else closeAsDone(next, node, siblings, parent, today, rng);
+  }
+  return next;
+}
+
+function locateOpen(doc: TaskDocument, loc: Locator): Located {
+  const found = locate(doc.timeline, loc, 'timeline');
+  if (!found) throw new OpError('NOT_FOUND', 'Task not found in the timeline.');
+  return found;
+}
+
+/** Close as done. Returns false, changing nothing, if the repeat rule is unreadable. */
+function closeAsDone(
+  doc: TaskDocument,
+  node: TaskNode,
+  siblings: TimelineNode[],
+  parent: TaskNode | null,
+  done: IsoDate,
+  rng: Rng,
+): boolean {
+  const plan = planRepeat(node, siblings);
+  if (plan.kind === 'unreadable') return false;
+  // The next repeat takes this one's place, so undated tasks stuck to it stay put.
+  const replacement = plan.kind === 'create' ? [makeNextRepeat(doc, node, plan.rule)] : [];
+  siblings.splice(siblings.indexOf(node), 1, ...replacement);
+  node.checked = true;
+  node.cancelled = false;
+  node.dates.done ??= done;
+  archiveNode(doc, node, parent, takenIds(doc), rng);
+  return true;
+}
+
+function closeAsCancelled(
+  doc: TaskDocument,
+  node: TaskNode,
+  siblings: TimelineNode[],
+  parent: TaskNode | null,
+  rng: Rng,
+): void {
+  siblings.splice(siblings.indexOf(node), 1);
+  node.checked = true;
+  node.cancelled = true;
+  delete node.dates.done;
+  archiveNode(doc, node, parent, takenIds(doc), rng);
+}
+
+/**
+ * Build the next open repeat: same text, comments, and subtasks, with start and
+ * due dates moved forward by the rule. Subtasks already ticked off and archived
+ * come back too. Cancelled ones do not, nor do repeating ones whose own next
+ * repeat is already there.
+ */
+function makeNextRepeat(doc: TaskDocument, node: TaskNode, rule: Recurrence): TaskNode {
+  const dates: TaskNode['dates'] = {};
+  if (node.dates.start) dates.start = nextDate(node.dates.start, rule);
+  if (node.dates.due) dates.due = nextDate(node.dates.due, rule);
+
+  const current = node.children.filter(
+    (child) =>
+      !isTask(child) ||
+      !child.checked ||
+      (!child.cancelled && planRepeat(child, node.children).kind !== 'exists'),
+  );
+  const archived = (doc.archive ?? []).filter(
+    (other) =>
+      isTask(other) &&
+      node.props.id !== undefined &&
+      other.props.parent === node.props.id &&
+      !other.cancelled &&
+      !hasRecurrence(other.text),
+  );
+  return makeTask(node.text, {
+    isEvent: node.isEvent,
+    dates,
+    comments: [...node.comments],
+    children: [...current, ...archived].map((child) =>
+      isTask(child) ? makeNextRepeat(doc, child, rule) : { ...child },
+    ),
+  });
+}
+
+/**
+ * Unarchive a task: undo `complete` (or `cancel`). Clears `[x]`/`[-]` and
  * `✅` and moves the subtree back to the timeline, restoring its parent via
  * `[parent::]`. Unarchiving a task whose ancestor is still archived is an
  * error — unarchive the ancestor first.
@@ -379,65 +450,6 @@ export function unarchive(doc: TaskDocument, loc: Locator): TaskDocument {
     next.timeline.push(node);
   }
   return next;
-}
-
-/* -------------------------------------------------------------------------- */
-/* events                                                                      */
-/* -------------------------------------------------------------------------- */
-
-/**
- * Move every closed (done or cancelled) task still in the timeline to the
- * archive.
- *
- * This is what `format` runs first so a closed task that was never explicitly
- * archived is canonicalized into the archive. It uses the same `[parent::]`
- * bookkeeping as `complete` so `unarchive` still restores it, and it never
- * invents a `✅ done` date (no wall-clock).
- *
- * A closed task's whole subtree travels with it (nested tasks are not split).
- * Closed events are auto-archived too.
- */
-export function archiveInTimeline(doc: TaskDocument): TaskDocument {
-  const next = cloneDoc(doc);
-  if (next.timeline.length === 0) return next;
-
-  // Collect closed tasks and events before mutating. We do not recurse into a
-  // closed node — its subtree travels with it. Events can be closed too.
-  const checked: { node: TaskNode; parent: TaskNode | null }[] = [];
-  const walk = (roots: TimelineNode[], parent: TaskNode | null): void => {
-    for (const n of roots) {
-      if (n.kind !== 'task') continue;
-      if (n.checked) {
-        checked.push({ node: n, parent });
-      } else {
-        walk(n.children, n);
-      }
-    }
-  };
-  walk(next.timeline, null);
-  if (checked.length === 0) return next;
-
-  const rng = seededRng(1);
-  const taken = takenIds(next);
-  for (const { node, parent } of checked) {
-    removeNode(next.timeline, node);
-    archiveNode(next, node, parent, taken, rng);
-  }
-  return next;
-}
-
-/** Remove a task node (by identity) from its tree, wherever it nests. */
-function removeNode(roots: TimelineNode[], target: TaskNode): boolean {
-  for (let i = 0; i < roots.length; i++) {
-    const n = roots[i];
-    if (!n || n.kind !== 'task') continue;
-    if (n === target) {
-      roots.splice(i, 1);
-      return true;
-    }
-    if (removeNode(n.children, target)) return true;
-  }
-  return false;
 }
 
 /* -------------------------------------------------------------------------- */

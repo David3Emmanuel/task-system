@@ -1,16 +1,17 @@
 /**
- * Validation: reports constraint violations without mutating the document.
- * Events do not partition or place anything, so there are no section checks.
+ * Validation: reports issues without changing the document. The codes are listed
+ * in docs/format.md.
  *
  * Severities:
- *  - error: violates a hard invariant.
- *  - warning: preserved but suspicious (orphan comment, unsupported line).
- *  - info: allowed but noteworthy (a closed task still in the timeline, or a
- *    parent date its open subtasks imply).
+ *  - error: violates a hard invariant. Never depends on today's date.
+ *  - warning: preserved but suspicious.
+ *  - info: allowed but noteworthy.
  */
 
-import type { TaskDocument, TaskNode } from './model.js';
-import { assignPartitions, clampPartition, hasOwnDates } from './sections.js';
+import type { IsoDate, TaskDocument, TaskNode, TimelineNode } from './model.js';
+import { EMOJI, isTask, walkAll } from './model.js';
+import { ownDate } from './dates.js';
+import { hasRecurrence, parseRecurrence, planRepeat } from './recurrence.js';
 import { suggestParentDates } from './infer.js';
 
 export type Severity = 'error' | 'warning' | 'info';
@@ -23,35 +24,38 @@ export interface Issue {
   line?: number;
 }
 
-export function validate(doc: TaskDocument): Issue[] {
+export interface ValidateOptions {
+  /** Enables the checks that compare against today. */
+  today?: IsoDate;
+}
+
+/** The parser removes readable dates, so a marker still in the text has none. */
+const LEFTOVER_DATE = new RegExp(
+  `${EMOJI.start}|${EMOJI.due}|${EMOJI.done}|${EMOJI.created}|\\[(?:start|due|done|created)::`,
+);
+
+export function validate(doc: TaskDocument, { today }: ValidateOptions = {}): Issue[] {
   const issues: Issue[] = [];
-  const { eventDates, part } = assignPartitions(doc.timeline);
-  const n = eventDates.length;
+  const report = (
+    severity: Severity,
+    code: string,
+    node: { sourceLine?: number },
+    message: string,
+  ): void => {
+    issues.push({ code, severity, message, line: node.sourceLine });
+  };
 
-  // Events need a date to sort among tasks.
-  for (const node of doc.timeline) {
-    if (node.kind === 'task' && node.isEvent && !node.dates.due) {
-      issues.push({
-        code: 'EVENT_NO_DATE',
-        severity: 'error',
-        message: `Event "${node.text}" has no date. Add a 📅 date so it can be placed.`,
-        line: node.sourceLine,
-      });
-    }
-  }
+  checkList(doc.timeline, {});
 
-  for (const node of doc.timeline) {
-    if (node.kind === 'unknown') {
-      issues.push({
-        code: 'UNSUPPORTED_LINE',
-        severity: 'warning',
-        message: `Not a task, so it was left as written: ${node.text.trim()}`,
-        line: node.sourceLine,
-      });
-      continue;
+  for (const task of walkAll([...doc.timeline, ...(doc.archive ?? [])])) {
+    if (LEFTOVER_DATE.test(task.text)) {
+      report(
+        'warning',
+        'INVALID_DATE',
+        task,
+        `"${task.text}" has a date marker that is not followed by a real YYYY-MM-DD date.`,
+      );
     }
-    if (node.isEvent) continue;
-    checkTask(node, null);
   }
 
   for (const suggestion of suggestParentDates(doc)) {
@@ -68,54 +72,108 @@ export function validate(doc: TaskDocument): Issue[] {
 
   return issues;
 
-  function checkTask(task: TaskNode, datedAncestor: number | null): void {
-    const { start, due } = task.dates;
-    if (start && due && start > due) {
-      issues.push({
-        code: 'START_AFTER_DUE',
-        severity: 'error',
-        message: `"${task.text}" starts on ${start}, after its due date (${due}).`,
-        line: task.sourceLine,
+  function checkList(
+    siblings: readonly TimelineNode[],
+    bounds: { start?: IsoDate; due?: IsoDate },
+  ): void {
+    for (const node of siblings) {
+      if (!isTask(node)) {
+        report(
+          'warning',
+          'UNSUPPORTED_LINE',
+          node,
+          `Not a task, so it was left as written: ${node.text.trim()}`,
+        );
+        continue;
+      }
+      checkTask(node, siblings, bounds);
+      checkList(node.children, {
+        start: node.dates.start ?? bounds.start,
+        due: node.dates.due ?? bounds.due,
       });
+    }
+  }
+
+  function checkTask(
+    task: TaskNode,
+    siblings: readonly TimelineNode[],
+    bounds: { start?: IsoDate; due?: IsoDate },
+  ): void {
+    const { start, due } = task.dates;
+    if (task.isEvent && !due) {
+      report(
+        'error',
+        'EVENT_NO_DATE',
+        task,
+        `Milestone "${task.text}" has no date. Add a 📅 date so it can be placed.`,
+      );
+    }
+    if (task.isEvent && !task.checked && due && today && due < today) {
+      report(
+        'info',
+        'PASSED_MILESTONE',
+        task,
+        `Milestone "${task.text}" passed on ${due} but is still open.`,
+      );
+    }
+    if (start && due && start > due) {
+      report(
+        'error',
+        'START_AFTER_DUE',
+        task,
+        `"${task.text}" starts on ${start}, after its due date (${due}).`,
+      );
     }
     if (task.checked && !task.cancelled && !task.dates.done) {
-      issues.push({
-        code: 'DONE_NO_DATE',
-        severity: 'info',
-        message: `"${task.text}" is checked off but has no ✅ completion date.`,
-        line: task.sourceLine,
-      });
+      report(
+        'info',
+        'DONE_NO_DATE',
+        task,
+        `"${task.text}" is checked off but has no ✅ completion date.`,
+      );
     }
     if (task.checked) {
-      issues.push({
-        code: 'COMPLETED_IN_TIMELINE',
-        severity: 'info',
-        message: `"${task.text}" is closed but still in the main list. Run \`format\` to move it to the archive.`,
-        line: task.sourceLine,
-      });
+      report(
+        'info',
+        'COMPLETED_IN_TIMELINE',
+        task,
+        `"${task.text}" is closed but still in the main list. Run \`format\` to move it to the archive.`,
+      );
+    }
+    if (!task.cancelled && hasRecurrence(task.text) && !parseRecurrence(task.text)) {
+      report(
+        'warning',
+        'UNREADABLE_REPEAT',
+        task,
+        `The repeat rule in "${task.text}" is not one tsk can read, so it cannot create the next one.`,
+      );
+    }
+    if (task.checked && !task.cancelled && planRepeat(task, siblings).kind === 'ended') {
+      report(
+        'warning',
+        'REPEAT_ENDED',
+        task,
+        `"${task.text}" was ticked elsewhere and has no next repeat, so its series has ended.`,
+      );
     }
 
-    // A dated parent forces its subtree into its partition; a child whose own
-    // dates rule that partition out is likely a mistake.
-    const p = part.get(task);
-    if (datedAncestor !== null && p !== undefined) {
-      const natural = clampPartition(datedAncestor, task, eventDates, n);
-      if (natural !== p) {
-        issues.push({
-          code: 'CHILD_OUTSIDE_PARENT',
-          severity: 'warning',
-          message: `"${task.text}" is a subtask, but its dates fall outside the range set by its parent's dates.`,
-          line: task.sourceLine,
-        });
-      }
+    const first = start ?? due;
+    const last = ownDate(task);
+    if (
+      (bounds.start && first && first < bounds.start) ||
+      (bounds.due && last && last > bounds.due)
+    ) {
+      report(
+        'warning',
+        'CHILD_OUTSIDE_PARENT',
+        task,
+        `"${task.text}" is a subtask, but its dates fall outside its parent's dates.`,
+      );
     }
-
-    const childAncestor = hasOwnDates(task) ? (p ?? null) : datedAncestor;
-    for (const child of task.children) checkTask(child, childAncestor);
   }
 }
 
-/** Convenience: does the document have any error-level issue the formatter owns? */
+/** Convenience: does the document have any error-level issue? */
 export function hasBlockingErrors(issues: Issue[]): boolean {
   return issues.some((i) => i.severity === 'error');
 }

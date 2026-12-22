@@ -54,6 +54,19 @@ describe('fields', () => {
   test('first duplicate wins, rest dropped', () => {
     const t = root(parse('- [ ] A 📅 2026-08-01 📅 2026-08-02\n'));
     expect(t.dates.due).toBe('2026-08-01');
+    expect(t.text).toBe('A');
+  });
+
+  test('a date that does not exist stays in the text', () => {
+    const t = root(parse('- [ ] A 📅 2026-02-30 [start:: soon]\n'));
+    expect(t.dates).toEqual({});
+    expect(t.text).toBe('A 📅 2026-02-30 [start:: soon]');
+  });
+
+  test('🏁 belongs to Obsidian Tasks and stays in the text', () => {
+    const t = root(parse('- [ ] A 🏁 delete\n'));
+    expect(t.isEvent).toBe(false);
+    expect(t.text).toBe('A 🏁 delete');
   });
 
   test('keeps unmodeled tokens (tags, priority) in text', () => {
@@ -123,8 +136,8 @@ describe('nesting and comments', () => {
     expect(root(doc, 1).comments).toEqual([]);
   });
 
-  test('detects events from the 🏁 marker', () => {
-    const t = root(parse('- [ ] 🏁 Sprint 1 📅 2026-08-10\n'));
+  test('detects milestones from the 🚩 marker', () => {
+    const t = root(parse('- [ ] 🚩 Sprint 1 📅 2026-08-10\n'));
     expect(t.isEvent).toBe(true);
     expect(t.text).toBe('Sprint 1');
     expect(t.dates.due).toBe('2026-08-10');

@@ -42,12 +42,12 @@ export interface TaskProps {
 
 /**
  * A single node in the timeline or archive: either a task or an event.
- * Events are tasks bearing the 🏁 marker, so they share the shape; `isEvent`
+ * Events are tasks bearing the 🚩 marker, so they share the shape; `isEvent`
  * discriminates and constrains which fields are meaningful.
  */
 export interface TaskNode {
   kind: 'task';
-  /** True when the line carries 🏁. Events are always depth 0 with one date (due). */
+  /** True when the line carries 🚩. Events are always depth 0 with one date (due). */
   isEvent: boolean;
   /**
    * Closed state: true for a done (`[x]`) or cancelled (`[-]`) task. Events are
@@ -71,12 +71,11 @@ export interface TaskNode {
   suffix: string;
   /** Contiguous `%% … %%` comment lines bound to this task, in order. */
   comments: string[];
-  /** Nested children (subtasks). Events never have children. */
-  children: TaskNode[];
+  /** Subtasks, plus any unknown lines indented under this task. */
+  children: TimelineNode[];
   /**
    * Original 0-based source line of the `- [ ]` marker, when parsed from text.
-   * Used to freeze undated-task section membership before dated relocation,
-   * and to anchor issue reports. Undefined for programmatically created nodes.
+   * Used by line locators and to anchor issue reports. Undefined for programmatically created nodes.
    */
   sourceLine?: number;
 }
@@ -98,7 +97,7 @@ export interface TaskDocument {
   /** Timeline roots, in canonical order after formatting. */
   timeline: TimelineNode[];
   /** Archive roots. Null when the document has no `## Archive` section. */
-  archive: TaskNode[] | null;
+  archive: TimelineNode[] | null;
 }
 
 /** The exact string label used for the archive header. */
@@ -110,7 +109,7 @@ export const EMOJI = {
   due: '📅',
   done: '✅',
   created: '➕',
-  event: '🏁',
+  event: '🚩',
 } as const;
 
 export function isTask(node: TimelineNode): node is TaskNode {
@@ -142,9 +141,7 @@ export function makeTask(text: string, init: Partial<TaskNode> = {}): TaskNode {
 /** Depth-first walk over a node and its descendants. */
 export function* walk(node: TaskNode): Generator<TaskNode> {
   yield node;
-  for (const child of node.children) {
-    yield* walk(child);
-  }
+  yield* walkAll(node.children);
 }
 
 /** Depth-first walk over every task node in a region. */

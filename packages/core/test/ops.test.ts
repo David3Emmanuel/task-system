@@ -1,7 +1,6 @@
 import { expect, test, describe } from 'vitest';
 import {
   parse,
-  format,
   add,
   set,
   rm,
@@ -10,10 +9,11 @@ import {
   unarchive,
   addEvent,
   removeEvent,
-  archiveInTimeline,
+  closeTicked,
   OpError,
   seededRng,
 } from '../src/index.js';
+import { format, TODAY } from './helpers.js';
 import type { TaskDocument, TaskNode } from '../src/index.js';
 
 const rt = (doc: TaskDocument) => format(parse(format(doc)));
@@ -111,7 +111,7 @@ describe('unarchive inverts complete', () => {
     const src = [
       '# T',
       '',
-      '- [ ] 🏁 M 📅 2026-08-10',
+      '- [ ] 🚩 M 📅 2026-08-10',
       '- [ ] Chore',
       '- [ ] Later 📅 2026-08-15',
     ].join('\n');
@@ -208,11 +208,11 @@ describe('events', () => {
   test('addEvent adds a top-level milestone', () => {
     const doc = parse('- [ ] A\n');
     const out = addEvent(doc, 'Launch', '2026-08-10');
-    expect(format(out)).toContain('- [ ] 🏁 Launch 📅 2026-08-10');
+    expect(format(out)).toContain('- [ ] 🚩 Launch 📅 2026-08-10');
   });
 
   test('removeEvent deletes a milestone', () => {
-    const doc = parse('- [ ] 🏁 Launch 📅 2026-08-10\n- [ ] A\n');
+    const doc = parse('- [ ] 🚩 Launch 📅 2026-08-10\n- [ ] A\n');
     const out = removeEvent(doc, { match: 'Launch' });
     expect(out.timeline.some((n) => n.kind === 'task' && n.isEvent)).toBe(false);
   });
@@ -223,30 +223,30 @@ describe('events', () => {
   });
 });
 
-describe('archiveInTimeline (format auto-archive)', () => {
+describe('closeTicked (what format runs first)', () => {
   test('moves a checked top-level task to the archive', () => {
     const doc = parse('- [x] Done 📅 2026-08-01 ✅ 2026-08-01\n- [ ] Open\n');
-    const out = archiveInTimeline(doc);
+    const out = closeTicked(doc, { today: TODAY });
     expect(out.timeline.some((n) => n.kind === 'task' && n.text === 'Done')).toBe(false);
     expect(out.archive?.[0]?.text).toBe('Done');
   });
 
   test('moves a hand-authored cancelled task to the archive', () => {
     const doc = parse('- [-] Dropped\n- [ ] Open\n');
-    const out = archiveInTimeline(doc);
+    const out = closeTicked(doc, { today: TODAY });
     expect(out.timeline.some((n) => n.kind === 'task' && n.text === 'Dropped')).toBe(false);
     expect(out.archive?.[0]?.cancelled).toBe(true);
   });
 
-  test('does not invent a done date when the checked task has none', () => {
+  test('records today when the checked task has no done date', () => {
     const doc = parse('- [x] Done, no date\n- [ ] Open\n');
-    const out = archiveInTimeline(doc);
-    expect(out.archive?.[0]?.dates.done).toBeUndefined();
+    const out = closeTicked(doc, { today: TODAY });
+    expect(out.archive?.[0]?.dates.done).toBe(TODAY);
   });
 
   test('records [parent::] for a nested checked task (parent keeps an id)', () => {
     const doc = parse('- [ ] Parent\n  - [ ] Child\n  - [x] DoneChild ✅ 2026-08-01\n');
-    const out = archiveInTimeline(doc);
+    const out = closeTicked(doc, { today: TODAY });
     const parent = out.timeline[0] as TaskNode;
     expect(parent.props.id).toBeTruthy();
     expect(out.archive?.[0]?.props.parent).toBe(parent.props.id);
@@ -254,21 +254,21 @@ describe('archiveInTimeline (format auto-archive)', () => {
 
   test('whole subtree travels with a checked parent', () => {
     const doc = parse('- [x] Parent ✅ 2026-08-01\n  - [ ] Child\n');
-    const out = archiveInTimeline(doc);
+    const out = closeTicked(doc, { today: TODAY });
     expect(out.timeline.length).toBe(0);
     expect(out.archive?.[0]?.children[0]?.text).toBe('Child');
   });
 
   test('a completed event auto-archives like any completed task', () => {
-    const doc = parse('- [x] 🏁 Done milestone 📅 2026-08-10 ✅ 2026-08-10\n- [ ] A\n');
-    const out = archiveInTimeline(doc);
+    const doc = parse('- [x] 🚩 Done milestone 📅 2026-08-10 ✅ 2026-08-10\n- [ ] A\n');
+    const out = closeTicked(doc, { today: TODAY });
     expect(out.timeline.some((n) => n.kind === 'task' && n.isEvent)).toBe(false);
     expect(out.archive?.[0]?.isEvent).toBe(true);
   });
 
   test('an open event is never auto-archived', () => {
-    const doc = parse('- [ ] 🏁 Upcoming 📅 2026-08-10\n- [ ] A\n');
-    const out = archiveInTimeline(doc);
+    const doc = parse('- [ ] 🚩 Upcoming 📅 2026-08-10\n- [ ] A\n');
+    const out = closeTicked(doc, { today: TODAY });
     expect(out.timeline.some((n) => n.kind === 'task' && n.isEvent)).toBe(true);
     expect(out.archive ?? []).toHaveLength(0);
   });
@@ -291,7 +291,7 @@ describe('format auto-archives completed tasks', () => {
 
   test('unarchive restores an auto-archived nested task under its parent', () => {
     const src = '- [ ] Parent\n  - [x] Child ✅ 2026-08-01\n';
-    const archived = archiveInTimeline(parse(src));
+    const archived = closeTicked(parse(src), { today: TODAY });
     const back = unarchive(archived, { match: 'Child' });
     // Child is re-opened and re-nested under Parent; Parent keeps its id (ids
     // are stable and never stripped by the formatter).
@@ -301,5 +301,47 @@ describe('format auto-archives completed tasks', () => {
     expect(parent.children[0]?.checked).toBe(false);
     expect(parent.children[0]?.props.parent).toBeUndefined();
     expect(back.archive ?? []).toHaveLength(0);
+  });
+});
+
+describe('locators never guess', () => {
+  const src = '- [ ] Parent\n\t- [ ] child one\n\t- [ ] child two\n';
+
+  test('text matching several tasks is refused and lists them', () => {
+    const doc = parse(src);
+    expect(() => set(doc, { match: 'child' }, { text: 'X' })).toThrow(
+      /@2\tchild one\n.*@3\tchild two/,
+    );
+    expect(() => rm(doc, { match: 'child' })).toThrow(OpError);
+    expect(() => cancel(doc, { match: 'child' })).toThrow(OpError);
+    expect(() => add(doc, { text: 'X', parent: { match: 'child' } })).toThrow(OpError);
+  });
+
+  test('a duplicated id is refused too', () => {
+    const doc = parse('- [ ] A [id:: x]\n- [ ] B [id:: x]\n');
+    expect(() => set(doc, { id: 'x' }, { text: 'X' })).toThrow(OpError);
+  });
+
+  test('archived copies do not make an open task ambiguous', () => {
+    const doc = parse('- [ ] Mow\n\n## Archive\n\n- [x] Mow ✅ 2026-01-01\n');
+    expect(format(set(doc, { match: 'Mow' }, { text: 'Mown' }))).toContain('- [ ] Mown');
+  });
+});
+
+describe('dates are checked before they are written', () => {
+  test('unreal dates are refused everywhere', () => {
+    const doc = parse('- [ ] A\n');
+    expect(() => add(doc, { text: 'B', due: '2026-13-45' })).toThrow(OpError);
+    expect(() => set(doc, { line: 0 }, { due: 'tomorrow' })).toThrow(OpError);
+    expect(() => complete(doc, { line: 0 }, { done: '2026-02-30' })).toThrow(OpError);
+  });
+});
+
+describe('indented notes', () => {
+  test('travel with their task and survive every operation', () => {
+    const doc = parse('- [ ] A\n\ta note\n- [ ] B\n');
+    expect(format(set(doc, { match: 'B' }, { text: 'C' }))).toBe('- [ ] A\n\ta note\n- [ ] C\n');
+    const closed = complete(doc, { match: 'A' }, { done: '2026-01-01' });
+    expect(format(closed)).toContain('- [x] A ✅ 2026-01-01\n\ta note');
   });
 });

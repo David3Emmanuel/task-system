@@ -9,7 +9,7 @@ const bySeverity = (issues: Issue[], s: Severity) => issues.filter((i) => i.seve
 describe('clean documents', () => {
   test('a valid timeline with events has no errors', () => {
     const src = [
-      '- [ ] 🏁 M 📅 2026-08-10',
+      '- [ ] 🚩 M 📅 2026-08-10',
       '- [ ] Fine 📅 2026-08-05',
       '- [ ] Later 🛫 2026-08-12 📅 2026-08-15',
     ].join('\n');
@@ -28,7 +28,7 @@ describe('clean documents', () => {
 
 describe('events', () => {
   test('EVENT_NO_DATE: an event without a date', () => {
-    const issues = validate(parse('- [ ] 🏁 Undated event\n'));
+    const issues = validate(parse('- [ ] 🚩 Undated event\n'));
     expect(codes(issues)).toContain('EVENT_NO_DATE');
     expect(bySeverity(issues, 'error')).toHaveLength(1);
   });
@@ -73,36 +73,66 @@ describe('task field constraints', () => {
 });
 
 describe('parent/child agreement', () => {
-  test('CHILD_OUTSIDE_PARENT: a child whose dates rule out the parent partition', () => {
+  test('CHILD_OUTSIDE_PARENT: a child whose dates fall outside its parent', () => {
     const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
+      '- [ ] 🚩 E1 📅 2026-03-01',
       '- [ ] Dated parent 📅 2026-06-01',
       '  - [ ] Late child 🛫 2026-12-01',
-      '- [ ] 🏁 E2 📅 2026-09-01',
+      '- [ ] 🚩 E2 📅 2026-09-01',
     ].join('\n');
     const issues = validate(parse(src));
     expect(codes(issues)).toContain('CHILD_OUTSIDE_PARENT');
     expect(bySeverity(issues, 'warning').some((i) => i.code === 'CHILD_OUTSIDE_PARENT')).toBe(true);
   });
 
-  test('no warning when the child fits the parent partition', () => {
+  test('no warning when the child fits its parent', () => {
     const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
+      '- [ ] 🚩 E1 📅 2026-03-01',
       '- [ ] Dated parent 📅 2026-06-01',
       '  - [ ] Child 📅 2026-05-01',
-      '- [ ] 🏁 E2 📅 2026-09-01',
+      '- [ ] 🚩 E2 📅 2026-09-01',
     ].join('\n');
     expect(codes(validate(parse(src)))).not.toContain('CHILD_OUTSIDE_PARENT');
   });
 
-  test('no warning under an undated parent (it follows its children)', () => {
+  test('no warning under an undated parent', () => {
     const src = [
-      '- [ ] 🏁 E1 📅 2026-03-01',
+      '- [ ] 🚩 E1 📅 2026-03-01',
       '- [ ] Parent',
       '  - [ ] Child 🛫 2026-12-01',
-      '- [ ] 🏁 E2 📅 2026-09-01',
+      '- [ ] 🚩 E2 📅 2026-09-01',
     ].join('\n');
     expect(codes(validate(parse(src)))).not.toContain('CHILD_OUTSIDE_PARENT');
+  });
+});
+
+describe('dates and repeats that cannot be read', () => {
+  test('INVALID_DATE: in the timeline and the archive', () => {
+    const src =
+      '- [ ] A 📅 tomorrow\n- [ ] B [due:: 2026-13-45]\n\n## Archive\n\n- [x] C ✅ nope\n';
+    expect(codes(validate(parse(src))).filter((c) => c === 'INVALID_DATE')).toHaveLength(3);
+  });
+
+  test('UNREADABLE_REPEAT', () => {
+    expect(codes(validate(parse('- [ ] A 🔁 every weekday\n')))).toContain('UNREADABLE_REPEAT');
+    expect(codes(validate(parse('- [ ] A 🔁 every week\n')))).toEqual([]);
+  });
+
+  test('REPEAT_ENDED: ticked with a date but no next repeat', () => {
+    const ticked = '- [x] A 🔁 daily 📅 2026-01-01 ✅ 2026-01-01\n';
+    expect(codes(validate(parse(ticked)))).toContain('REPEAT_ENDED');
+    const withNext = ticked + '- [ ] A 🔁 daily 📅 2026-01-02\n';
+    expect(codes(validate(parse(withNext)))).not.toContain('REPEAT_ENDED');
+  });
+});
+
+describe('today', () => {
+  test('PASSED_MILESTONE is info, and only for open milestones before today', () => {
+    const doc = parse('- [ ] 🚩 M 📅 2026-01-10\n');
+    const passed = validate(doc, { today: '2026-01-11' });
+    expect(passed.map((i) => [i.code, i.severity])).toEqual([['PASSED_MILESTONE', 'info']]);
+    expect(validate(doc, { today: '2026-01-10' })).toEqual([]);
+    expect(validate(doc)).toEqual([]);
   });
 });
 
@@ -147,7 +177,7 @@ describe('issue metadata', () => {
   });
 
   test('hasBlockingErrors is true when any error exists', () => {
-    const issues = validate(parse('- [ ] 🏁 No date\n'));
+    const issues = validate(parse('- [ ] 🚩 No date\n'));
     expect(hasBlockingErrors(issues)).toBe(true);
   });
 });

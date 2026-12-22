@@ -10,7 +10,8 @@
  * date by the rule's interval. `parseRecurrence` reads the rule from the task
  * text; `nextDate` advances an ISO date by that rule deterministically.
  *
- * Accepted forms (case-insensitive), after the `🔁`:
+ * The whole rule must match one of these forms (case-insensitive). Anything else
+ * is unreadable, never read as the nearest rule that is:
  *   daily | every day                  -> +1 day
  *   every <n> days                     -> +n days
  *   weekly | every week                -> +7 days
@@ -21,6 +22,10 @@
  *   every <n> years                    -> +n years
  */
 
+import type { TaskNode, TimelineNode } from './model.js';
+import { isTask } from './model.js';
+import { ownDate } from './dates.js';
+
 export type RecurUnit = 'day' | 'week' | 'month' | 'year';
 
 export interface Recurrence {
@@ -28,43 +33,62 @@ export interface Recurrence {
   unit: RecurUnit;
 }
 
-/** True when the text carries a `🔁` recurrence rule. */
+const MARK = '🔁';
+
+const WORDS: Record<string, Recurrence | undefined> = {
+  daily: { count: 1, unit: 'day' },
+  weekly: { count: 1, unit: 'week' },
+  biweekly: { count: 2, unit: 'week' },
+  monthly: { count: 1, unit: 'month' },
+  yearly: { count: 1, unit: 'year' },
+};
+
+/** True when the text carries a `🔁`, readable or not. */
 export function hasRecurrence(text: string): boolean {
-  return parseRecurrence(text) !== null;
+  return text.includes(MARK);
 }
 
-/** Parse the `🔁 <rule>` recurrence from a task's text, or null if none. */
+/** Parse the `🔁 <rule>` in a task's text, or null if there is none it can read. */
 export function parseRecurrence(text: string): Recurrence | null {
-  const i = text.indexOf('🔁');
+  const i = text.indexOf(MARK);
   if (i === -1) return null;
-  // 🔁 is a surrogate pair (2 UTF-16 code units); slice past the whole emoji.
-  const rest = text.slice(i + '🔁'.length).trim();
+  // A rule runs until a character that cannot be part of one, such as a tag or
+  // another emoji field. This is how the Obsidian Tasks plugin delimits it.
+  const rule = /^[a-z0-9, !]*/i
+    .exec(text.slice(i + MARK.length).trimStart())![0]
+    .trim()
+    .toLowerCase();
 
-  // Optional "every" prefix, then either a shorthand word or "N <unit>".
-  const s = rest.replace(/^every\s+/i, '');
-
-  const shorthands: Record<string, Recurrence> = {
-    daily: { count: 1, unit: 'day' },
-    weekly: { count: 1, unit: 'week' },
-    biweekly: { count: 2, unit: 'week' },
-    monthly: { count: 1, unit: 'month' },
-    yearly: { count: 1, unit: 'year' },
-  };
-  const lower = s.toLowerCase().split(/\s+/)[0] ?? '';
-  const shorthand = shorthands[lower];
-  if (shorthand) return shorthand;
-
-  const m = s.match(/^(\d+)\s*((?:day|week|month|year)s?)/i);
-  if (m) {
-    return { count: Number(m[1]), unit: normalizeUnit(m[2]!) };
-  }
-  const w = s.match(/^((?:day|week|month|year)s?)/i);
-  if (w) return { count: 1, unit: normalizeUnit(w[1]!) };
-  return null;
+  const word = WORDS[rule];
+  if (word) return word;
+  const m = /^every (?:(day|week|month|year)|([1-9]\d{0,3}) (day|week|month|year)s?)$/.exec(rule);
+  if (!m) return null;
+  return { count: Number(m[2] ?? 1), unit: (m[1] ?? m[3]) as RecurUnit };
 }
 
-function normalizeUnit(raw: string): RecurUnit {
-  return raw.toLowerCase().replace(/s$/, '') as RecurUnit;
+/** What closing a task as done means for its series. */
+export type RepeatPlan =
+  { kind: 'none' | 'exists' | 'unreadable' | 'ended' } | { kind: 'create'; rule: Recurrence };
+
+/**
+ * Decide the next repeat of `node` from what is already beside it. Other tools
+ * may have created it, so a sibling with the same text and a later date counts
+ * even if it has been closed too. Undated repeats only count while open.
+ */
+export function planRepeat(node: TaskNode, siblings: readonly TimelineNode[]): RepeatPlan {
+  if (!hasRecurrence(node.text)) return { kind: 'none' };
+  const date = ownDate(node);
+  const exists = siblings.some((other) => {
+    if (!isTask(other) || other === node || other.text !== node.text) return false;
+    const otherDate = ownDate(other);
+    if (date === undefined) return otherDate === undefined && !other.checked;
+    return otherDate !== undefined && otherDate > date;
+  });
+  if (exists) return { kind: 'exists' };
+  const rule = parseRecurrence(node.text);
+  if (!rule) return { kind: 'unreadable' };
+  if (node.checked && !node.cancelled && node.dates.done) return { kind: 'ended' };
+  return { kind: 'create', rule };
 }
 
 /** Advance an ISO `YYYY-MM-DD` date by a recurrence interval. */

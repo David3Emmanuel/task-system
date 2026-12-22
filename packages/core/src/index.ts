@@ -1,15 +1,16 @@
 export * from './model.js';
 export * from './ids.js';
-export { parseRecurrence, nextDate, hasRecurrence } from './recurrence.js';
+export { isRealDate } from './dates.js';
+export { parseRecurrence, nextDate, hasRecurrence, planRepeat } from './recurrence.js';
 export type { Recurrence, RecurUnit } from './recurrence.js';
-export { parse } from './parser.js';
-export { format, formatWithInferredOrder, serializeLine } from './formatter.js';
+export { parse, TASK_PREFIX } from './parser.js';
+export { format, serializeLine } from './formatter.js';
 export type { FormatOptions } from './formatter.js';
 export { validate, hasBlockingErrors } from './validate.js';
-export type { Issue, Severity } from './validate.js';
+export type { Issue, Severity, ValidateOptions } from './validate.js';
 export { suggestParentDates } from './infer.js';
 export type { ParentDateSuggestion } from './infer.js';
-export { anchorDate, endDate } from './sections.js';
+export { sortDate, orderByUrgency } from './order.js';
 export {
   add,
   set,
@@ -19,7 +20,7 @@ export {
   unarchive,
   addEvent,
   removeEvent,
-  archiveInTimeline,
+  closeTicked,
   OpError,
 } from './ops.js';
 export type { Locator, AddOptions, SetOptions, CompleteOptions, CancelOptions } from './ops.js';
