@@ -14,7 +14,7 @@
     "test:watch": "vitest",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "cli": "npm run --workspace @task-system/cli start --",
+    "cli": "node packages/cli/dist/index.js",
     "dev": "npm run --workspace @task-system/web dev"
   },
   "devDependencies": {
