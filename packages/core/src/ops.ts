@@ -304,7 +304,7 @@ export function cancel(doc: TaskDocument, loc: Locator, opts: CancelOptions = {}
 /**
  * Close every task ticked by hand in the timeline, exactly as `complete` and
  * `cancel` would. `format` runs this first. A ticked task whose repeat rule is
- * unreadable is left where it is. Subtasks of a closed task travel with it.
+ * unreadable is left where it is. Subtasks of a closed task close with it.
  */
 export function closeTicked(
   doc: TaskDocument,
@@ -351,6 +351,7 @@ function closeAsDone(
   node.checked = true;
   node.cancelled = false;
   node.dates.done ??= done;
+  closeSubtasks(node);
   archiveNode(doc, node, parent, takenIds(doc), rng);
   return true;
 }
@@ -366,7 +367,45 @@ function closeAsCancelled(
   node.checked = true;
   node.cancelled = true;
   delete node.dates.done;
+  closeSubtasks(node);
   archiveNode(doc, node, parent, takenIds(doc), rng);
+}
+
+/**
+ * Close whatever is still open under a closed task, the same way it was closed.
+ * Subtasks that were already closed keep their own state.
+ */
+function closeSubtasks(parent: TaskNode): void {
+  for (const child of parent.children) {
+    if (!isTask(child)) continue;
+    if (!child.checked) {
+      child.checked = true;
+      child.cancelled = parent.cancelled;
+    }
+    if (child.cancelled) delete child.dates.done;
+    else child.dates.done ??= parent.dates.done;
+    closeSubtasks(child);
+  }
+}
+
+/**
+ * Reopen a task and the subtasks that closed with it: those with the same state
+ * and `✅` date. Subtasks closed separately stay closed.
+ */
+function reopenWithSubtasks(node: TaskNode): void {
+  for (const child of node.children) {
+    if (
+      isTask(child) &&
+      child.checked &&
+      child.cancelled === node.cancelled &&
+      child.dates.done === node.dates.done
+    ) {
+      reopenWithSubtasks(child);
+    }
+  }
+  node.checked = false;
+  node.cancelled = false;
+  delete node.dates.done;
 }
 
 /**
@@ -427,10 +466,7 @@ export function unarchive(doc: TaskDocument, loc: Locator): TaskDocument {
   found.siblings.splice(found.index, 1);
   if (next.archive.length === 0) next.archive = null;
 
-  // Undo the closed state.
-  node.checked = false;
-  node.cancelled = false;
-  delete node.dates.done;
+  reopenWithSubtasks(node);
 
   const parentId = node.props.parent;
   delete node.props.parent;

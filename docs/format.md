@@ -193,12 +193,16 @@ Closing a task:
 
 1. records today's date as `✅` if it has none (never for a cancelled task);
 2. creates the next repeat, if it has a `🔁` rule;
-3. moves it to the archive with its subtasks, which keep their own state. If its
-   parent stays open, `[parent::]` records where it came from.
+3. closes its open subtasks the same way, as done with the same `✅` date or as
+   cancelled. Subtasks already closed keep their own state, and none of them creates
+   a next repeat;
+4. moves it to the archive with its subtasks. If its parent stays open, `[parent::]`
+   records where it came from.
 
 A hand-ticked task gets the date it was processed, which may be later than the day
 it was ticked. `reopen` clears the closed state and returns a task to its parent, or
-to the timeline if it had none.
+to the timeline if it had none. Subtasks with the same state and `✅` date are taken
+to have closed with it, and reopen too.
 
 ### The next repeat
 

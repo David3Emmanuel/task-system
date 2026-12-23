@@ -345,3 +345,64 @@ describe('indented notes', () => {
     expect(format(closed)).toContain('- [x] A ✅ 2026-01-01\n\ta note');
   });
 });
+
+describe('closing a parent closes its subtasks', () => {
+  const src = [
+    '- [ ] Trip',
+    '\t- [ ] Pack',
+    '\t\t- [ ] Socks',
+    '\t- [-] Visa',
+    '\t- [x] Book ✅ 2026-01-02',
+    '\ta note',
+  ].join('\n');
+
+  test('as done, keeping the state of those already closed', () => {
+    const out = format(complete(parse(src), { match: 'Trip' }, { done: '2026-01-05' }));
+    expect(out).toBe(
+      [
+        '## Archive',
+        '',
+        '- [x] Trip ✅ 2026-01-05',
+        '\t- [x] Pack ✅ 2026-01-05',
+        '\t\t- [x] Socks ✅ 2026-01-05',
+        '\t- [-] Visa',
+        '\t- [x] Book ✅ 2026-01-02',
+        '\ta note',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  test('as cancelled when the parent is cancelled', () => {
+    const out = format(cancel(parse(src), { match: 'Trip' }));
+    expect(out).toContain('\t- [-] Pack\n\t\t- [-] Socks\n');
+    expect(out).toContain('- [x] Book ✅ 2026-01-02');
+  });
+
+  test('ticking the parent by hand does the same', () => {
+    const ticked = format(parse(src.replace('[ ] Trip', '[x] Trip')), '2026-01-05');
+    expect(ticked).toBe(format(complete(parse(src), { match: 'Trip' }, { done: '2026-01-05' })));
+  });
+
+  test('reopening it reopens only the subtasks that closed with it', () => {
+    const closed = complete(parse(src), { match: 'Trip' }, { done: '2026-01-05' });
+    const trip = unarchive(closed, { match: 'Trip' }).timeline[0] as TaskNode;
+    const state = (n: TaskNode) => [n.text, n.checked];
+    const kids = trip.children.filter((c): c is TaskNode => c.kind === 'task');
+    expect(kids.map(state)).toEqual([
+      ['Pack', false],
+      ['Visa', true],
+      ['Book', true],
+    ]);
+    expect((kids[0]!.children[0] as TaskNode).checked).toBe(false);
+  });
+
+  test('the next repeat still starts with open subtasks', () => {
+    const doc = parse('- [ ] Review 🔁 every week 📅 2026-01-02\n\t- [ ] Inbox\n');
+    const [open, archive] = format(
+      complete(doc, { match: 'Review' }, { done: '2026-01-02' }),
+    ).split('## Archive');
+    expect(open).toContain('\t- [ ] Inbox');
+    expect(archive).toContain('\t- [x] Inbox ✅ 2026-01-02');
+  });
+});
