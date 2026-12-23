@@ -2,23 +2,26 @@
  * Urgency ordering (see "Ordering" in docs/format.md).
  *
  * Tasks sort by due date, else start date. A parent counts as its most urgent
- * open subtask. Undated tasks stick to the dated task above them, and unknown
+ * open subtask, so its own start date only matters when no subtask is dated. Undated tasks stick to the dated task above them, and unknown
  * lines hold their place in the list. Nothing here edits a task.
  */
 
 import type { IsoDate, TaskNode, TimelineNode } from './model.js';
 import { isTask } from './model.js';
-import { ownDate } from './dates.js';
 
-/** The earliest of a task's own sort date and those of its open subtasks. */
+/**
+ * The earliest of a task's due date and its open subtasks' sort dates, or its
+ * start date if there are none. A start date says when work may begin, so an old
+ * one must not make a parent look more urgent than what is left to do in it.
+ */
 export function sortDate(node: TaskNode): IsoDate | undefined {
-  let earliest = ownDate(node);
+  let earliest = node.dates.due;
   for (const child of node.children) {
     if (!isTask(child) || child.checked) continue;
     const date = sortDate(child);
     if (date !== undefined && (earliest === undefined || date < earliest)) earliest = date;
   }
-  return earliest;
+  return earliest ?? node.dates.start;
 }
 
 /** Reorder the tasks in a list while every unknown line keeps its index. */

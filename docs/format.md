@@ -229,8 +229,9 @@ The first matching row applies:
 
 ## 6. Ordering
 
-A task's **sort date** is its due date, or its start date if it has no due date. For
-a task with open subtasks, it is the earliest of its own sort date and theirs.
+A task's **sort date** is the earliest of its due date and the sort dates of its open
+subtasks. Its start date counts only if there are none of those: a parent that
+started long ago is as urgent as what is left to do in it.
 
 - Tasks with a sort date run from earliest to latest.
 - On equal dates, milestones go last. Otherwise the written order is kept.

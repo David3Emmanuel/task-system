@@ -64,6 +64,20 @@ describe('ordering by urgency', () => {
     expect(rt(src).split('\n')[0]).toContain('Parent');
   });
 
+  test("a parent's old start date does not outrank its dated subtasks", () => {
+    const src = [
+      '- [ ] Course 🛫 2025-11-02',
+      '\t- [ ] Exam 📅 2026-03-04',
+      '- [ ] Today 📅 2026-03-01',
+      '- [ ] Started 🛫 2025-11-03',
+      '\t- [ ] Undated',
+    ].join('\n');
+    const roots = rt(src)
+      .split('\n')
+      .filter((l) => l.startsWith('- '));
+    expect(roots.map((l) => l.split(' ')[3])).toEqual(['Started', 'Today', 'Course']);
+  });
+
   test('subtasks are ordered by the same rules', () => {
     expect(rt('- [ ] P\n\t- [ ] Late 📅 2026-02-02\n\t- [ ] Early 📅 2026-02-01\n')).toBe(
       '- [ ] P\n\t- [ ] Early 📅 2026-02-01\n\t- [ ] Late 📅 2026-02-02\n',
