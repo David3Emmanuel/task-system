@@ -39,17 +39,27 @@ interface Command extends OptionSpec {
 const COMMANDS: Record<string, Command | undefined> = {
   format: { args: 0, flags: ['write', 'check', 'ast', 'json'], run: cmdFormat },
   validate: { args: 0, flags: ['hints', 'json'], run: cmdValidate },
-  list: { args: 0, flags: ['json'], values: ['status'], run: cmdList },
+  list: {
+    args: 0,
+    flags: ['overdue', 'json'],
+    values: ['status', 'due-before'],
+    run: cmdList,
+  },
   add: {
     args: Infinity,
-    flags: ['event', 'json'],
+    flags: ['event', 'dry-run', 'json'],
     values: ['start', 'due', 'created', 'parent'],
     run: cmdAdd,
   },
-  set: { args: 1, flags: ['json'], values: ['text', 'start', 'due', 'created'], run: cmdSet },
-  close: { args: 1, flags: ['cancel', 'json'], values: ['done', 'seed'], run: cmdClose },
-  reopen: { args: 1, flags: ['json'], run: cmdReopen },
-  rm: { args: 1, flags: ['recursive', 'json'], run: cmdRm },
+  set: {
+    args: 1,
+    flags: ['dry-run', 'json'],
+    values: ['text', 'start', 'due', 'created'],
+    run: cmdSet,
+  },
+  close: { args: 1, flags: ['cancel', 'dry-run', 'json'], values: ['done', 'seed'], run: cmdClose },
+  reopen: { args: 1, flags: ['dry-run', 'json'], run: cmdReopen },
+  rm: { args: 1, flags: ['recursive', 'dry-run', 'json'], run: cmdRm },
   migrate: { args: 0, flags: ['write'], run: cmdMigrate },
 };
 
@@ -60,8 +70,8 @@ Commands:
   format <file> [--write|--check|--ast] [--json]
                                          preview, save, verify, or dump the AST
   validate <file> [--hints] [--json]     report issues (exit 1 on error)
-  list <file> [--status open|done|cancelled] [--json]
-                                         list tasks
+  list <file> [--status open|done|cancelled] [--overdue] [--due-before D] [--json]
+                                         list tasks; date filters show open ones
   add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
   set <file> LOC [--text T --start D --due D --created D] [--json]
   close <file> LOC [--done D | --cancel] [--seed N] [--json]
@@ -72,6 +82,7 @@ Commands:
   serve <file> [--port N] [--format]     serve the web app backed by <file>
 
 LOC is @N (a line number, as \`list\` prints), #id, or case-insensitive text.
+add, set, close, reopen, and rm print what changed; --dry-run saves nothing.
 Dates are YYYY-MM-DD; in \`set\`, an empty value (--due "") clears one.`;
 
 export function run(argv: string[], io: Io): CommandResult {
@@ -97,8 +108,12 @@ export function run(argv: string[], io: Io): CommandResult {
     const text = io.readText(filePath);
     const result = command.run(text, { positionals: args, options }, io.today());
     if (result.write != null) {
-      io.writeTextAtomic(filePath, result.write);
       if (name !== 'migrate') result.stderr ??= repeatNotes(text);
+      if (options['dry-run']) {
+        if (!options.json) result.stdout = `Dry run, nothing saved:\n${result.stdout}`;
+        return { ...result, write: null };
+      }
+      io.writeTextAtomic(filePath, result.write);
     }
     return result;
   } catch (err) {

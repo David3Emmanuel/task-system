@@ -91,7 +91,7 @@ tsk --help
 
 ### Use it locally without installing
 
-From the repo root you can run the tool through the workspace without any global
+After `npm run build`, you can run the tool from the repo root without any global
 install:
 
 ```bash
@@ -110,7 +110,8 @@ tsk <command> [file] [options]
   format <file> [--write|--check|--ast] [--json]
                                        preview, save, verify, or dump the AST
   validate <file> [--hints] [--json]   report issues (exit 1 on error)
-  list <file> [--status open|done|cancelled] [--json] list tasks
+  list <file> [--status open|done|cancelled] [--overdue] [--due-before D] [--json]
+                                       list tasks; date filters show open ones
   add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
   set <file> LOC [--text T --start D --due D --created D] [--json]
   close <file> LOC [--done D | --cancel] [--seed N] [--json]
@@ -139,6 +140,13 @@ tsk add tasks.md "Draft email" --parent @3
 # see what the tool reads back
 tsk list tasks.md
 tsk validate tasks.md
+
+# what is late, and what is due before a date
+tsk list tasks.md --overdue
+tsk list tasks.md --due-before 2026-03-10
+
+# see what a change would do without saving it
+tsk close tasks.md "write spec" --dry-run
 
 # review missing parent dates
 tsk validate tasks.md --hints
@@ -171,8 +179,9 @@ Details:
   `--status cancelled` narrows to cancelled only, and `--status open` excludes both.
 - **Parent dates** — `validate --hints` is read-only: it suggests a missing
   start/due from open subtasks.
-- **Mutating commands write back atomically** and print the new canonical text.
-  Add `--json` for a `{ text, issues }` envelope.
+- **Changing commands write back atomically** and print only the lines that changed.
+  Add `--dry-run` to save nothing, or `--json` for a `{ text, issues }` envelope with
+  the whole note.
 - **Exit codes** — `0` success, `1` validation/soft failure, `2` usage error.
   `validate --hints` still exits 1 when the document has a blocking error.
 

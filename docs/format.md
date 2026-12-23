@@ -322,8 +322,8 @@ tsk <command> [file] [options]
   format <file> [--write|--check|--ast] [--json]
                                          preview, save, verify, or dump the AST
   validate <file> [--hints] [--json]     report issues (exit 1 on error)
-  list <file> [--status open|done|cancelled] [--json]
-                                         list tasks
+  list <file> [--status open|done|cancelled] [--overdue] [--due-before D] [--json]
+                                         list tasks; date filters show open ones
   add <file> "<text>" [--start D --due D --created D --parent LOC] [--event] [--json]
   set <file> LOC [--text T --start D --due D --created D] [--json]
   close <file> LOC [--done D | --cancel] [--seed N] [--json]
@@ -342,5 +342,11 @@ tsk <command> [file] [options]
 - **Line numbers** start at 1 everywhere, including in JSON.
 - **Unknown options** are refused.
 - **`--status done`** includes cancelled tasks; `--status cancelled` shows only those.
+- **Date filters** compare a task's own due date. `--overdue` means due before today;
+  `--due-before D` does not include `D`. Both show open tasks, but `--due-before` can
+  be combined with another `--status`.
+- **Changing commands** (`add`, `set`, `close`, `reopen`, `rm`) print the lines they
+  removed (`-`) and added (`+`). With `--dry-run` they save nothing. With `--json` they
+  print the whole note and its issues instead.
 - **Exit codes** are `0` for success, `1` for a failed check or operation, and `2`
   for incorrect usage.

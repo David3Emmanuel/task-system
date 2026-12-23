@@ -342,3 +342,77 @@ describe('migrate', () => {
     expect(run(['migrate', FILE], io).stdout).toContain('No old milestones');
   });
 });
+
+describe('list shows and filters by dates', () => {
+  beforeEach(() => {
+    io.files.set(
+      FILE,
+      [
+        '- [ ] Late 🛫 2026-12-01 📅 2026-12-22 [id:: a1]',
+        '- [ ] Today 📅 2026-12-23',
+        '- [ ] Soon 📅 2026-12-30',
+        '- [ ] Undated',
+        '',
+        '## Archive',
+        '',
+        '- [x] Old 📅 2026-12-01 ✅ 2026-12-02',
+      ].join('\n'),
+    );
+  });
+  const texts = (...args: string[]) =>
+    JSON.parse(run(['list', FILE, '--json', ...args], io).stdout).map(
+      (r: { text: string }) => r.text,
+    );
+
+  test('dates appear in text and JSON', () => {
+    const lines = run(['list', FILE], io).stdout.split('\n');
+    expect(lines[0]).toBe('1\t[ ] Late 🛫 2026-12-01 📅 2026-12-22');
+    const rows = JSON.parse(run(['list', FILE, '--json'], io).stdout);
+    expect(rows[0]).toMatchObject({ line: 1, start: '2026-12-01', due: '2026-12-22' });
+  });
+
+  test('--overdue means open and due before today', () => {
+    expect(texts('--overdue')).toEqual(['Late']);
+    expect(run(['list', FILE, '--overdue', '--status', 'done'], io).code).toBe(2);
+  });
+
+  test('--due-before excludes the day itself, and open is only the default', () => {
+    expect(texts('--due-before', '2026-12-30')).toEqual(['Late', 'Today']);
+    expect(texts('--due-before', '2026-12-30', '--status', 'done')).toEqual(['Old']);
+    expect(run(['list', FILE, '--due-before', 'soon'], io).code).toBe(2);
+  });
+});
+
+describe('changing commands print only what changed', () => {
+  test('old and new lines, with their line numbers', () => {
+    expect(run(['set', FILE, 'Alpha', '--due', '2026-08-11'], io).stdout).toBe(
+      '- @3\t- [ ] Alpha 📅 2026-08-10\n+ @3\t- [ ] Alpha 📅 2026-08-11',
+    );
+  });
+
+  test('identical lines are counted, not merged', () => {
+    io.files.set(FILE, '- [ ] Same\n- [ ] Same\n');
+    expect(run(['rm', FILE, '@1'], io).stdout).toMatch(/^- @\d\t- \[ \] Same$/);
+  });
+
+  test('tidying the rest of the note is mentioned', () => {
+    io.files.set(FILE, '- [ ] B 📅 2026-02-02\n- [ ] A 📅 2026-02-01\n');
+    expect(run(['set', FILE, 'A', '--text', 'C'], io).stdout).toContain('standard form');
+  });
+
+  test('--dry-run shows the same change and saves nothing', () => {
+    const before = io.files.get(FILE)!;
+    for (const argv of [
+      ['add', FILE, 'New'],
+      ['set', FILE, 'Alpha', '--text', 'X'],
+      ['close', FILE, 'Alpha'],
+      ['rm', FILE, 'Alpha'],
+    ]) {
+      const dry = run([...argv, '--dry-run'], io);
+      expect(io.files.get(FILE)).toBe(before);
+      expect(dry.write).toBeNull();
+      expect(dry.stdout).toBe(`Dry run, nothing saved:\n${run(argv, io).stdout}`);
+      io.files.set(FILE, before);
+    }
+  });
+});

@@ -20,6 +20,7 @@ import {
   unarchive,
   seededRng,
   walkAll,
+  serializeLine,
   emptyDocument,
   isRealDate,
   OpError,
@@ -30,6 +31,7 @@ import {
   type IsoDate,
 } from '@task-system/core';
 import { optFlag, optString, UsageError, type ParsedArgs } from './args.js';
+import { describeChanges } from './changes.js';
 import { migrateMilestones } from './migrate.js';
 
 export interface CommandResult {
@@ -95,14 +97,21 @@ function issuesReport(issues: Issue[], json: boolean): string {
     .join('\n');
 }
 
-/** Serialize an op result: canonical text, plus --json envelope when asked. */
-function opResult(doc: TaskDocument, json: boolean, today: IsoDate): CommandResult {
+/** Save an op result, printing what changed, or the --json envelope. */
+function opResult(
+  before: string,
+  doc: TaskDocument,
+  args: ParsedArgs,
+  today: IsoDate,
+): CommandResult {
   const text = format(doc, { today });
-  const issues = jsonIssues(validate(parse(text), { today }));
-  if (json) {
+  if (optFlag(args, 'json')) {
+    const issues = jsonIssues(validate(parse(text), { today }));
     return ok(JSON.stringify({ text, issues }, null, 2), text);
   }
-  return ok(text, text);
+  const tidied = format(parse(before), { today }) !== before;
+  const note = tidied ? '\nThe rest of the note was also brought into standard form.' : '';
+  return ok(describeChanges(before, text) + note, text);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -163,52 +172,48 @@ export function cmdValidate(text: string, args: ParsedArgs, today: IsoDate): Com
 const STATUSES = ['open', 'done', 'cancelled'] as const;
 type Status = (typeof STATUSES)[number];
 
-export function cmdList(text: string, args: ParsedArgs): CommandResult {
+export function cmdList(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const doc = parse(text);
-  const json = optFlag(args, 'json');
-  const rawStatus = optString(args, 'status');
-  if (rawStatus !== undefined && !STATUSES.includes(rawStatus as Status)) {
+  const status = optString(args, 'status') as Status | undefined;
+  if (status !== undefined && !STATUSES.includes(status)) {
     return fail(`list: --status must be one of ${STATUSES.join(', ')}.`);
   }
-  const status = rawStatus as Status | undefined;
+  const overdue = optFlag(args, 'overdue');
+  if (overdue && status !== undefined && status !== 'open') {
+    return fail('list: --overdue only applies to open tasks.');
+  }
+  const limits = [overdue ? today : undefined, optDate(args, 'due-before')].filter(
+    (limit) => limit !== undefined,
+  );
+  // A date filter asks what is left to do, so it means open tasks by default.
+  const shown = status ?? (limits.length > 0 ? 'open' : undefined);
 
-  const rows: {
-    line?: number;
-    checked: boolean;
-    cancelled: boolean;
-    event: boolean;
-    text: string;
-  }[] = [];
-  const collect = (nodes: TaskNode[]) => {
-    for (const n of nodes) {
-      rows.push({
-        line: n.sourceLine === undefined ? undefined : n.sourceLine + 1,
-        checked: n.checked,
-        cancelled: n.cancelled,
-        event: n.isEvent,
-        text: n.text,
-      });
-    }
-  };
-  collect([...walkAll(doc.timeline)]);
-  if (doc.archive) collect([...walkAll(doc.archive)]);
+  const tasks = [...walkAll([...doc.timeline, ...(doc.archive ?? [])])].filter((t) => {
+    if (shown === 'open' && t.checked) return false;
+    if (shown === 'done' && !t.checked) return false;
+    if (shown === 'cancelled' && !t.cancelled) return false;
+    return limits.every((limit) => t.dates.due !== undefined && t.dates.due < limit);
+  });
+  const lineOf = (t: TaskNode) => (t.sourceLine === undefined ? undefined : t.sourceLine + 1);
 
-  let filtered = rows;
-  if (status === 'open') filtered = filtered.filter((r) => !r.checked);
-  else if (status === 'done') filtered = filtered.filter((r) => r.checked);
-  else if (status === 'cancelled') filtered = filtered.filter((r) => r.cancelled);
-
-  if (json) return ok(JSON.stringify(filtered, null, 2));
-  if (filtered.length === 0) return ok('(no tasks)');
-  const body = filtered
-    .map((r) => {
-      const box = r.cancelled ? '[-]' : r.checked ? '[x]' : '[ ]';
-      const marker = r.event ? '🚩 ' : '';
-      const at = r.line !== undefined ? `${r.line}\t` : '\t';
-      return `${at}${box} ${marker}${r.text}`;
-    })
-    .join('\n');
-  return ok(body);
+  if (optFlag(args, 'json')) {
+    const rows = tasks.map((t) => ({
+      line: lineOf(t),
+      checked: t.checked,
+      cancelled: t.cancelled,
+      event: t.isEvent,
+      text: t.text,
+      ...t.dates,
+    }));
+    return ok(JSON.stringify(rows, null, 2));
+  }
+  if (tasks.length === 0) return ok('(no tasks)');
+  const body = tasks.map((t) => {
+    // The canonical line without its bullet and tool properties.
+    const line = serializeLine({ ...t, props: {} }).slice(2);
+    return `${lineOf(t) ?? ''}\t${line}`;
+  });
+  return ok(body.join('\n'));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -241,7 +246,7 @@ export function cmdAdd(text: string, args: ParsedArgs, today: IsoDate): CommandR
     isEvent,
     parent: parentLocator,
   });
-  return opResult(doc, optFlag(args, 'json'), today);
+  return opResult(text, doc, args, today);
 }
 
 export function cmdSet(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
@@ -253,7 +258,7 @@ export function cmdSet(text: string, args: ParsedArgs, today: IsoDate): CommandR
     due: nullable(args, 'due'),
     created: nullable(args, 'created'),
   });
-  return opResult(doc, optFlag(args, 'json'), today);
+  return opResult(text, doc, args, today);
 }
 
 /** A `--field ""` (empty) clears the field; absent leaves it unchanged. */
@@ -278,20 +283,20 @@ export function cmdClose(text: string, args: ParsedArgs, today: IsoDate): Comman
   const next = isCancel
     ? cancel(doc, loc, { rng })
     : complete(doc, loc, { done: done ?? today, replaceDone: done !== undefined, rng });
-  return opResult(next, optFlag(args, 'json'), today);
+  return opResult(text, next, args, today);
 }
 
 export function cmdReopen(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const loc = locator(args.positionals[0]);
   if (!loc) return fail('reopen: a locator is required (@line, #id, or text).');
-  return opResult(unarchive(parse(text), loc), optFlag(args, 'json'), today);
+  return opResult(text, unarchive(parse(text), loc), args, today);
 }
 
 export function cmdRm(text: string, args: ParsedArgs, today: IsoDate): CommandResult {
   const loc = locator(args.positionals[0]);
   if (!loc) return fail('rm: a locator is required (@line, #id, or text).');
   const doc = rm(parse(text), loc, { recursive: optFlag(args, 'recursive') });
-  return opResult(doc, optFlag(args, 'json'), today);
+  return opResult(text, doc, args, today);
 }
 
 /** Map an error thrown by a command into a result; anything unexpected propagates. */
